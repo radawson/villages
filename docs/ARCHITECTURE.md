@@ -143,7 +143,7 @@ Located in `org.clockworx.villages.storage`:
 - **SQLiteStorageProvider** - Embedded database (recommended default)
 - **MySQLStorageProvider** - Network database for multi-server setups
 
-All storage operations return `CompletableFuture` for async execution. Saves, loads, and deletes of one village id run in the order they were submitted, so a later full-village write cannot be overwritten by an earlier one still sitting on the storage pool.
+All storage operations return `CompletableFuture` for async execution. Saves, loads, and deletes of one village id run in the order they were submitted, so a later full-village write cannot be overwritten by an earlier one still sitting on the storage pool. Shutdown waits for those chains before it stops the storage executor, so the newest snapshot is submitted and flushed.
 
 ### Data Models
 

@@ -10,10 +10,12 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
 
@@ -59,6 +61,8 @@ public class StorageManager {
      * Tail of the save/load/delete chain for one village. The storage pool has at least
      * two threads, so two full-village writes submitted independently can commit out of
      * order. Chaining them keeps a later snapshot from being overwritten by an earlier one.
+     * Shutdown drains this map before stopping the executor, because a successor is not
+     * queued there until the previous operation for that id finishes.
      */
     private final ConcurrentHashMap<UUID, CompletableFuture<Void>> villageWriteOrder = new ConcurrentHashMap<>();
     
@@ -145,8 +149,10 @@ public class StorageManager {
      * @return CompletableFuture that completes when shutdown is done
      */
     public CompletableFuture<Void> shutdown() {
-        // Stop accepting new storage tasks and drain in-flight writes BEFORE the provider
-        // closes its connection pool, so no queued save is lost on shutdown.
+        // A chained save is not on the executor until the previous operation for that
+        // village finishes. Drain those chains while the executor is still accepting
+        // work, then drain the executor, before the provider closes its connection pool.
+        drainVillageWriteOrder();
         if (storageExecutor != null) {
             storageExecutor.shutdown();
             try {
@@ -313,6 +319,43 @@ public class StorageManager {
      */
     public CompletableFuture<Boolean> deleteVillage(UUID id) {
         return inVillageOrder(id, () -> getProvider().deleteVillage(id));
+    }
+
+    /**
+     * Waits until every chained save, load, or delete has been submitted and finished.
+     * Must run before {@link ExecutorService#shutdown()} so a successor can still queue
+     * its write. Gives up after 30 seconds, matching the executor drain.
+     */
+    private void drainVillageWriteOrder() {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+        while (System.nanoTime() < deadline) {
+            villageWriteOrder.values().removeIf(CompletableFuture::isDone);
+            List<CompletableFuture<Void>> pending = List.copyOf(villageWriteOrder.values());
+            if (pending.isEmpty()) {
+                return;
+            }
+            long remaining = deadline - System.nanoTime();
+            if (remaining <= 0) {
+                break;
+            }
+            try {
+                CompletableFuture.allOf(pending.stream()
+                        .map(future -> future.exceptionally(error -> null))
+                        .toArray(CompletableFuture[]::new))
+                    .get(remaining, TimeUnit.NANOSECONDS);
+            } catch (TimeoutException ex) {
+                break;
+            } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
+                logWarning("Interrupted while draining ordered village writes");
+                return;
+            } catch (ExecutionException ex) {
+                logWarning("Ordered village write failed while draining: " + ex.getMessage());
+            }
+        }
+        if (!villageWriteOrder.isEmpty()) {
+            logWarning("Ordered village writes did not drain within 30s; a newer snapshot may be lost");
+        }
     }
 
     /**
