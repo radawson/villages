@@ -264,7 +264,7 @@ Located in `org.clockworx.villages.tasks`:
 - Scans chunks the server already has loaded for bells
 - Merges bells into existing villages if within boundaries
 - Recalculates boundaries for existing villages to catch POI changes
-- Loads the chunks that recalculation and naming will read with `World.getChunkAtAsync` before touching them, so the main thread does not block on chunk loads
+- Boundary recalculation and naming load chunks with `World.getChunkAtAsync` (32 in flight, 60s timeout) and hold them with a plugin chunk ticket until that village is done. The POI flood fill refuses to query a column that is not loaded and stages the next ring instead. Villages over 2048 chunks are skipped, and nothing is saved from a partial scan. The village is reloaded immediately before the scan, and the boundary save completes before naming reads it again. The bell scan still reads only chunks `getLoadedChunks()` already returned.
 
 ### BlueMap Integration
 
