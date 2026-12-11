@@ -5,6 +5,17 @@ All notable changes to the Villages plugin will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.2] - Paper 26.3
+
+### Fixed
+- **Paper 26.3 enable** - Shaded CommandAPI 11.1.0 does not recognize Paper 26.3's version string and aborts with "The CommandAPI doesn't support any version before Paper 1.20.6 build 79". The plugin now shades CommandAPI **12.1.0** (`dev.jorel:commandapi-paper-shade`), the release that adds a 26.3 NMS implementation (`NMS_26_3` / `PaperNMS_26_3`).
+- **Hourly watchdog stalls** - `VillageRecheckTask` called `world.getChunkAt` for every saved village bell. That loads the chunk on the main thread, and the boundary and naming passes that follow (`PoiManager` queries, `getHighestBlockYAt`, `getBlockAt`) load more. The recheck now loads the bell chunk and the surrounding chunks the inspection will read with Paper's `getChunkAtAsync` (generate off-thread, same as `getChunkAt` did), then runs the same boundary recalculation and auto-naming on the main thread once those chunks are loaded. The scan for new bells still uses only chunks the server already has loaded.
+
+### Changed
+- `api-version` is `26.3` in `plugin.yml` and `paper-plugin.yml`
+- Paper API and the paperweight dev bundle are `26.3.build.273-stable` (Paper 26.3 build 273)
+- Plugin version is 0.5.2
+
 ## [Unreleased]
 
 ### Added

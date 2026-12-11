@@ -261,10 +261,10 @@ Located in `org.clockworx.villages.tasks`:
 
 - **VillageRecheckTask** - Periodic task that rechecks villages for bell merging and boundary recalculation
 - Runs at configurable interval (default: 72000 ticks = 1 hour)
-- Scans all loaded chunks for bells
+- Scans chunks the server already has loaded for bells
 - Merges bells into existing villages if within boundaries
 - Recalculates boundaries for existing villages to catch POI changes
-- Only processes loaded chunks for performance
+- Loads the chunks that recalculation and naming will read with `World.getChunkAtAsync` before touching them, so the main thread does not block on chunk loads
 
 ### BlueMap Integration
 
@@ -392,8 +392,8 @@ All debug settings can be changed at runtime via `/village debug` commands.
 ## Dependencies
 
 ### Runtime
-- Paper API 1.21.1+ (required for Paper plugin bootstrapper)
-- CommandAPI 11.1.0
+- Paper API 26.3.build.273-stable (required for Paper plugin bootstrapper)
+- CommandAPI 12.1.0 (`commandapi-paper-shade`, shaded)
 
 ### Optional
 - WorldGuard 7.0.9+
@@ -430,8 +430,8 @@ All async operations use `CompletableFuture` for proper chaining and error handl
 
 ## Version Compatibility
 
-- Minecraft: 1.21.1+
+- Minecraft / Paper: 26.3 (build 273 or newer)
 - Paper: Required (uses NMS access)
-- Java: 21+
+- Java: 25+
 
 NMS mappings via paperweight-userdev ensure compatibility with Paper's remapped environment.

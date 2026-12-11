@@ -88,7 +88,7 @@ public class VillagesPlugin extends JavaPlugin {
     
     /**
      * Called when the plugin is loaded (before onEnable).
-     * CommandAPI 11.1.0 requires initialization in onLoad() before commands can be registered.
+     * CommandAPI requires initialization in onLoad() before commands can be registered.
      */
     @Override
     public void onLoad() {

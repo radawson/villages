@@ -29,14 +29,14 @@ repositories {
 }
 
 dependencies {
-  compileOnly("io.papermc.paper:paper-api:26.1.2.build.74-stable")
-  
-  // Use CommandAPI 11.1.0 from local file (downloaded from Hangar)
-  // Download URL: https://hangarcdn.papermc.io/plugins/Skepter/CommandAPI/versions/11.1.0/PAPER/CommandAPI-11.1.0-Paper.jar
-  // This is needed because 11.1.0 isn't published to Maven repositories yet
-  // Once 11.1.0 is available in Maven, this can be changed to:
-  // implementation("dev.jorel:commandapi-bukkit-shade:11.1.0")
-  implementation(files("libs/commandapi-bukkit-shade-11.1.0.jar"))
+  compileOnly("io.papermc.paper:paper-api:26.3.build.273-stable")
+
+  // Shaded CommandAPI for Paper. 12.1.0 is the release that recognizes Paper 26.3:
+  // 11.1.0 (and 12.0.0) don't match the "26.3" version string and refuse to load with
+  // "doesn't support any version before Paper 1.20.6 build 79".
+  // commandapi-bukkit-shade was removed in CommandAPI 11.0.0; the Paper Mojang-mapped
+  // shade artifact is commandapi-paper-shade, published on Maven Central.
+  implementation("dev.jorel:commandapi-paper-shade:12.1.0") { isTransitive = false }
   
   // Shared Clockworx data layer. Its own classes are bundled; its heavy Maven deps
   // (Hibernate/Flyway/HikariCP/JDBC) are NOT shaded (isTransitive=false) -- they are loaded
@@ -66,7 +66,7 @@ dependencies {
   // No compile-time dependency needed - the integration will work if BlueMap is installed
   // and gracefully fail if it's not available
   
-  paperweight.paperDevBundle("26.1.2.build.74-stable")
+  paperweight.paperDevBundle("26.3.build.273-stable")
 }
 
 java {

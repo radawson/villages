@@ -38,9 +38,9 @@ The Villages plugin enhances Minecraft villages by:
 
 ## Requirements
 
-- **Minecraft Version**: 1.21.1+
+- **Minecraft / Paper Version**: Paper 26.3 (build 273 or newer)
 - **Server Software**: Paper (required for NMS access)
-- **Java Version**: 21+
+- **Java Version**: 25+
 
 ### Optional Dependencies
 - WorldGuard 7.0.9+ (for region protection)
