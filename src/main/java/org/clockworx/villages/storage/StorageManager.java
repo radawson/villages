@@ -152,24 +152,16 @@ public class StorageManager {
         // A chained save is not on the executor until the previous operation for that
         // village finishes. Drain those chains while the executor is still accepting
         // work, then drain the executor, before the provider closes its connection pool.
-        drainVillageWriteOrder();
+        boolean interrupted = drainVillageWriteOrder();
         if (storageExecutor != null) {
             storageExecutor.shutdown();
-            try {
-                if (!storageExecutor.awaitTermination(30, TimeUnit.SECONDS)) {
-                    logWarning("Storage executor did not drain within 30s; forcing shutdown " +
-                        "(pending writes may be lost)");
-                    storageExecutor.shutdownNow();
-                }
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                storageExecutor.shutdownNow();
-            }
+            interrupted |= awaitStorageExecutor();
         }
 
+        CompletableFuture<Void> done;
         if (activeProvider != null) {
             logInfo("Shutting down storage provider: " + activeProvider.getName());
-            return activeProvider.shutdown()
+            done = activeProvider.shutdown()
                 .thenRun(() -> {
                     logInfo("Storage provider shut down successfully");
                 })
@@ -177,8 +169,43 @@ public class StorageManager {
                     logWarning("Error during storage shutdown: " + ex.getMessage());
                     return null;
                 });
+        } else {
+            done = CompletableFuture.completedFuture(null);
         }
-        return CompletableFuture.completedFuture(null);
+        if (interrupted) {
+            Thread.currentThread().interrupt();
+        }
+        return done;
+    }
+
+    /**
+     * Waits for tasks already queued on the storage executor. An interrupt does not
+     * cancel the wait or call {@link ExecutorService#shutdownNow()}, which would drop
+     * those tasks. The interrupt flag is left clear; the caller restores it.
+     *
+     * @return true if the wait was interrupted
+     */
+    private boolean awaitStorageExecutor() {
+        boolean interrupted = Thread.interrupted();
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+        while (System.nanoTime() < deadline) {
+            long remaining = deadline - System.nanoTime();
+            if (remaining <= 0) {
+                break;
+            }
+            try {
+                if (storageExecutor.awaitTermination(remaining, TimeUnit.NANOSECONDS)) {
+                    return interrupted;
+                }
+                break;
+            } catch (InterruptedException ex) {
+                interrupted = true;
+            }
+        }
+        logWarning("Storage executor did not drain within 30s; forcing shutdown " +
+            "(pending writes may be lost)");
+        storageExecutor.shutdownNow();
+        return interrupted;
     }
 
     /**
@@ -324,15 +351,19 @@ public class StorageManager {
     /**
      * Waits until every chained save, load, or delete has been submitted and finished.
      * Must run before {@link ExecutorService#shutdown()} so a successor can still queue
-     * its write. Gives up after 30 seconds, matching the executor drain.
+     * its write. Gives up after 30 seconds, matching the executor drain. An interrupt
+     * does not abandon the drain; the interrupt is reported to the caller instead.
+     *
+     * @return true if the wait was interrupted
      */
-    private void drainVillageWriteOrder() {
+    private boolean drainVillageWriteOrder() {
+        boolean interrupted = false;
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
         while (System.nanoTime() < deadline) {
             villageWriteOrder.values().removeIf(CompletableFuture::isDone);
             List<CompletableFuture<Void>> pending = List.copyOf(villageWriteOrder.values());
             if (pending.isEmpty()) {
-                return;
+                return interrupted;
             }
             long remaining = deadline - System.nanoTime();
             if (remaining <= 0) {
@@ -346,9 +377,7 @@ public class StorageManager {
             } catch (TimeoutException ex) {
                 break;
             } catch (InterruptedException ex) {
-                Thread.currentThread().interrupt();
-                logWarning("Interrupted while draining ordered village writes");
-                return;
+                interrupted = true;
             } catch (ExecutionException ex) {
                 logWarning("Ordered village write failed while draining: " + ex.getMessage());
             }
@@ -356,6 +385,7 @@ public class StorageManager {
         if (!villageWriteOrder.isEmpty()) {
             logWarning("Ordered village writes did not drain within 30s; a newer snapshot may be lost");
         }
+        return interrupted;
     }
 
     /**
