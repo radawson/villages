@@ -6,9 +6,9 @@ This guide covers installing and configuring the Villages plugin for your Minecr
 
 ### Server Requirements
 
-- **Minecraft Version:** 1.21.1 or higher
+- **Minecraft / Paper Version:** Paper 26.3 (build 273 or newer)
 - **Server Software:** Paper (required - uses NMS features)
-- **Java Version:** 21 or higher
+- **Java Version:** 25 or higher
 
 ### Optional Dependencies
 
@@ -331,7 +331,7 @@ If you switch to SQLite:
 ### Plugin Not Loading
 
 1. Check server log for errors
-2. Verify Java 21+: `java -version`
+2. Verify Java 25+: `java -version`
 3. Verify Paper server (not Spigot)
 4. Check plugin dependencies
 

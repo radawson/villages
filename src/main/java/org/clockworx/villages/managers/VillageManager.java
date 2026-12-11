@@ -345,6 +345,41 @@ public class VillageManager {
         
         return village;
     }
+
+    /**
+     * Flood-fills POIs using only chunks that are already loaded.
+     * An incomplete result has not modified {@code village}.
+     *
+     * @param village a freshly loaded village
+     * @return the scan outcome
+     */
+    public VillageBoundaryCalculator.LoadedBoundaryScan scanBoundaryWithoutLoading(Village village) {
+        return boundaryCalculator.calculateAndPopulateWithoutLoading(village);
+    }
+
+    /**
+     * Persists a boundary that was already calculated from loaded chunks.
+     * Does not query POIs or load chunks.
+     *
+     * @param village the freshly loaded village whose POIs were just populated
+     * @param boundary the boundary to store
+     */
+    public void commitRecalculatedBoundary(Village village, VillageBoundary boundary) {
+        logger.debug(LogCategory.GENERAL, "commitRecalculatedBoundary called for village " + village.getId());
+        village.setBoundary(boundary);
+        if (boundary != null) {
+            logger.debug(LogCategory.GENERAL, "Boundary recalculated for village " + village.getId() +
+                " - Size: " + boundary.getWidth() + " x " + boundary.getHeight() + " x " + boundary.getDepth());
+        } else {
+            logger.warning(LogCategory.GENERAL, "Boundary calculation returned null for village " + village.getId());
+        }
+        // Join so a reload later in this recheck sees the boundary. The write itself
+        // still runs on the storage executor; this only waits for that one save.
+        saveVillage(village);
+        if (plugin.getBlueMapIntegration() != null && plugin.getBlueMapIntegration().isEnabled()) {
+            plugin.getBlueMapIntegration().getMarkerManager().updateVillageMarkers(village);
+        }
+    }
     
     /**
      * Sets the name for a village.

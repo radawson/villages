@@ -2,7 +2,7 @@ name: Villages
 version: ${version}
 main: org.clockworx.villages.VillagesPlugin
 description: Paper Enhanced Villages - Boundary calculation, region protection, welcome signs
-api-version: '1.21.11'
+api-version: '26.3'
 bootstrapper: org.clockworx.villages.VillagesPluginBootstrap
 loader: org.clockworx.villages.VillagesLoader
 

@@ -62,6 +62,11 @@ public class VillageBoundaryCalculator {
     
     /** Minimum distance between village centers for separate villages */
     public static final int MIN_VILLAGE_SEPARATION = 97;
+
+    /**
+     * Horizontal block radius of one {@code PoiManager.getInRange} query used by the flood fill.
+     */
+    public static final int POI_SEARCH_RADIUS = EXPANSION_HORIZONTAL_RANGE + INITIAL_HORIZONTAL_RADIUS;
     
     /**
      * Creates a new VillageBoundaryCalculator.
@@ -151,42 +156,11 @@ public class VillageBoundaryCalculator {
             PoiManager poiManager = serverLevel.getPoiManager();
             logger.verbose(LogCategory.BOUNDARY, "Got POI manager for village " + village.getId());
             
-            // Collect POIs and their types
-            List<PoiData> poiDataList = collectVillagePoisWithTypes(poiManager, bellLoc);
+            // Collect POIs and their types. This path may load chunks; the recheck uses
+            // calculateAndPopulateWithoutLoading instead.
+            List<PoiData> poiDataList = collectVillagePoisWithTypes(poiManager, bellLoc, null);
             logger.debugBoundary("Collected " + poiDataList.size() + " POIs with types for village " + village.getId());
-            
-            if (poiDataList.isEmpty()) {
-                logger.debugBoundary("No POIs found, using default boundary for village " + village.getId());
-                return VillageBoundary.fromCenter(
-                    bellLoc.getBlockX(),
-                    bellLoc.getBlockY(),
-                    bellLoc.getBlockZ()
-                );
-            }
-            
-            // Convert to VillagePoi objects and add to village
-            List<VillagePoi> villagePois = new ArrayList<>();
-            List<BlockPos> positions = new ArrayList<>();
-            
-            for (PoiData data : poiDataList) {
-                positions.add(data.pos);
-                villagePois.add(new VillagePoi(
-                    VillagePoi.PoiType.fromNmsName(data.type),
-                    data.pos.getX(),
-                    data.pos.getY(),
-                    data.pos.getZ()
-                ));
-            }
-            logger.verbose(LogCategory.BOUNDARY, "Converted " + villagePois.size() + " POIs to VillagePoi objects");
-            
-            village.setPois(villagePois);
-            logger.debugBoundary("Added " + villagePois.size() + " POIs to village " + village.getId());
-            
-            // Calculate bounding box
-            VillageBoundary boundary = calculateBoundingBox(positions);
-            logger.debugBoundary("Calculated boundary for village " + village.getId() + 
-                " - Size: " + boundary.getWidth() + " x " + boundary.getHeight() + " x " + boundary.getDepth());
-            return boundary;
+            return applyPoiBoundary(village, bellLoc, poiDataList);
             
         } catch (Exception e) {
             logWarning("Failed to calculate village boundary: " + e.getMessage());
@@ -221,7 +195,7 @@ public class VillageBoundaryCalculator {
             BlockPos current = toVisit.poll();
             
             // Search for POIs within expansion range of current position
-            int searchRadius = EXPANSION_HORIZONTAL_RANGE + INITIAL_HORIZONTAL_RADIUS;
+            int searchRadius = POI_SEARCH_RADIUS;
             
             // Use getInRange to find nearby POIs
             Stream<PoiRecord> nearbyPois = poiManager.getInRange(
@@ -248,9 +222,84 @@ public class VillageBoundaryCalculator {
     }
     
     /**
-     * Collects POIs with their type information.
+     * Flood-fills POIs the same way {@link #calculateAndPopulate(Village)} does, but refuses
+     * to query a position whose chunk neighborhood is not already loaded.
+     *
+     * <p>On Paper 26.3 {@code PoiManager.getInRange} calls {@code getOrLoad}, which reads
+     * POI data on the calling thread when that chunk is not resident. When {@code missingChunks}
+     * is non-null, those chunk keys are recorded and the position is skipped. The caller must
+     * treat a non-empty set as an incomplete scan and must not persist it.</p>
+     *
+     * @param village the village whose bell anchors the scan
+     * @return a completed boundary, or an incomplete result whose missing-chunk set is non-empty
      */
-    private List<PoiData> collectVillagePoisWithTypes(PoiManager poiManager, Location bellLoc) {
+    public LoadedBoundaryScan calculateAndPopulateWithoutLoading(Village village) {
+        logger.debugBoundary("calculateAndPopulateWithoutLoading called for village " + village.getId());
+        Location bellLoc = village.getBellLocation();
+        if (bellLoc == null || bellLoc.getWorld() == null) {
+            logger.warning(LogCategory.BOUNDARY, "Cannot calculate boundary: bell location is null for village " + village.getId());
+            return LoadedBoundaryScan.incomplete(Set.of());
+        }
+
+        World world = bellLoc.getWorld();
+        Set<Long> missing = new HashSet<>();
+        try {
+            ServerLevel serverLevel = ((CraftWorld) world).getHandle();
+            PoiManager poiManager = serverLevel.getPoiManager();
+            List<PoiData> poiDataList = collectVillagePoisWithTypes(poiManager, bellLoc, missing);
+            if (!missing.isEmpty()) {
+                return LoadedBoundaryScan.incomplete(missing);
+            }
+            return LoadedBoundaryScan.complete(applyPoiBoundary(village, bellLoc, poiDataList));
+        } catch (Exception e) {
+            if (!missing.isEmpty()) {
+                return LoadedBoundaryScan.incomplete(missing);
+            }
+            logWarning("Failed to calculate village boundary without loading chunks: " + e.getMessage());
+            // Do not invent a bell-sized boundary here. The recheck would persist it and
+            // replace a real village. The command path still has its own fallback.
+            return LoadedBoundaryScan.incomplete(Set.of());
+        }
+    }
+
+    /**
+     * Writes collected POIs onto the village and returns their boundary.
+     * An empty collection uses the same default bell boundary as {@link #calculateAndPopulate(Village)}.
+     */
+    private VillageBoundary applyPoiBoundary(Village village, Location bellLoc, List<PoiData> poiDataList) {
+        if (poiDataList.isEmpty()) {
+            logger.debugBoundary("No POIs found, using default boundary for village " + village.getId());
+            return VillageBoundary.fromCenter(
+                bellLoc.getBlockX(),
+                bellLoc.getBlockY(),
+                bellLoc.getBlockZ()
+            );
+        }
+
+        List<VillagePoi> villagePois = new ArrayList<>();
+        List<BlockPos> positions = new ArrayList<>();
+        for (PoiData data : poiDataList) {
+            positions.add(data.pos);
+            villagePois.add(new VillagePoi(
+                VillagePoi.PoiType.fromNmsName(data.type),
+                data.pos.getX(),
+                data.pos.getY(),
+                data.pos.getZ()
+            ));
+        }
+        village.setPois(villagePois);
+        VillageBoundary boundary = calculateBoundingBox(positions);
+        logger.debugBoundary("Calculated boundary for village " + village.getId() +
+            " - Size: " + boundary.getWidth() + " x " + boundary.getHeight() + " x " + boundary.getDepth());
+        return boundary;
+    }
+
+    /**
+     * Collects POIs with their type information.
+     *
+     * @param missingChunks when non-null, chunk keys that are not loaded are added here and not queried
+     */
+    private List<PoiData> collectVillagePoisWithTypes(PoiManager poiManager, Location bellLoc, Set<Long> missingChunks) {
         List<PoiData> result = new ArrayList<>();
         Set<BlockPos> visited = new HashSet<>();
         Queue<BlockPos> toVisit = new LinkedList<>();
@@ -260,9 +309,13 @@ public class VillageBoundaryCalculator {
         result.add(new PoiData(bellPos, "meeting"));
         visited.add(bellPos);
         
+        World world = bellLoc.getWorld();
         while (!toVisit.isEmpty()) {
             BlockPos current = toVisit.poll();
-            int searchRadius = EXPANSION_HORIZONTAL_RANGE + INITIAL_HORIZONTAL_RADIUS;
+            int searchRadius = POI_SEARCH_RADIUS;
+            if (missingChunks != null && !poiChunksResident(world, current, searchRadius, missingChunks)) {
+                continue;
+            }
             
             Stream<PoiRecord> nearbyPois = poiManager.getInRange(
                 holder -> isVillagePoiType(holder),
@@ -287,6 +340,83 @@ public class VillageBoundaryCalculator {
         return result;
     }
     
+    /**
+     * Records chunk columns {@code getInRange} would read for this position when they are
+     * not loaded. One extra chunk is included because the POI search walks whole chunks.
+     *
+     * @return true when every column is loaded and a query will not load chunks
+     */
+    private boolean poiChunksResident(World world, BlockPos pos, int radius, Set<Long> missing) {
+        int padding = radius + 16;
+        int minX = chunkIndex(pos.getX(), -padding);
+        int maxX = chunkIndex(pos.getX(), padding);
+        int minZ = chunkIndex(pos.getZ(), -padding);
+        int maxZ = chunkIndex(pos.getZ(), padding);
+        boolean resident = true;
+        for (int cx = minX; cx <= maxX; cx++) {
+            for (int cz = minZ; cz <= maxZ; cz++) {
+                if (!world.isChunkLoaded(cx, cz)) {
+                    missing.add(packChunkKey(cx, cz));
+                    resident = false;
+                }
+            }
+        }
+        return resident;
+    }
+
+    private static int chunkIndex(int block, int delta) {
+        return (int) Math.floorDiv((long) block + delta, 16L);
+    }
+
+    /**
+     * Packs a chunk column into a map key. The high 32 bits are chunk X.
+     */
+    public static long packChunkKey(int chunkX, int chunkZ) {
+        return ((long) chunkX << 32) | (chunkZ & 0xFFFFFFFFL);
+    }
+
+    public static int unpackChunkX(long key) {
+        return (int) (key >> 32);
+    }
+
+    public static int unpackChunkZ(long key) {
+        return (int) key;
+    }
+
+    /**
+     * Outcome of {@link #calculateAndPopulateWithoutLoading(Village)}.
+     * An incomplete scan has not modified the village.
+     */
+    public static final class LoadedBoundaryScan {
+        private final VillageBoundary boundary;
+        private final Set<Long> missingChunks;
+
+        private LoadedBoundaryScan(VillageBoundary boundary, Set<Long> missingChunks) {
+            this.boundary = boundary;
+            this.missingChunks = missingChunks;
+        }
+
+        static LoadedBoundaryScan complete(VillageBoundary boundary) {
+            return new LoadedBoundaryScan(boundary, Set.of());
+        }
+
+        static LoadedBoundaryScan incomplete(Set<Long> missingChunks) {
+            return new LoadedBoundaryScan(null, Set.copyOf(missingChunks));
+        }
+
+        public boolean complete() {
+            return missingChunks.isEmpty() && boundary != null;
+        }
+
+        public VillageBoundary boundary() {
+            return boundary;
+        }
+
+        public Set<Long> missingChunks() {
+            return missingChunks;
+        }
+    }
+
     /**
      * Checks if a POI type is relevant to villages.
      * Includes: bells (MEETING), beds, and all job site blocks.

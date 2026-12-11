@@ -143,7 +143,7 @@ Located in `org.clockworx.villages.storage`:
 - **SQLiteStorageProvider** - Embedded database (recommended default)
 - **MySQLStorageProvider** - Network database for multi-server setups
 
-All storage operations return `CompletableFuture` for async execution.
+All storage operations return `CompletableFuture` for async execution. Saves, loads, and deletes of one village id run in the order they were submitted, so a later full-village write cannot be overwritten by an earlier one still sitting on the storage pool. Shutdown waits for those chains before it stops the storage executor, so the newest snapshot is submitted and flushed. An interrupt during that wait does not cancel the flush.
 
 ### Data Models
 
@@ -261,10 +261,10 @@ Located in `org.clockworx.villages.tasks`:
 
 - **VillageRecheckTask** - Periodic task that rechecks villages for bell merging and boundary recalculation
 - Runs at configurable interval (default: 72000 ticks = 1 hour)
-- Scans all loaded chunks for bells
+- Scans chunks the server already has loaded for bells
 - Merges bells into existing villages if within boundaries
 - Recalculates boundaries for existing villages to catch POI changes
-- Only processes loaded chunks for performance
+- Boundary recalculation and naming load chunks with `World.getChunkAtAsync` (32 in flight, 60s timeout) and hold them with a plugin chunk ticket until that village is done. The POI flood fill refuses to query a column that is not loaded and stages the next ring instead. Villages over 2048 chunks are skipped, and nothing is saved from a partial scan. The village is reloaded immediately before the scan, and the boundary save completes before naming reads it again. The bell scan still reads only chunks `getLoadedChunks()` already returned.
 
 ### BlueMap Integration
 
@@ -392,8 +392,8 @@ All debug settings can be changed at runtime via `/village debug` commands.
 ## Dependencies
 
 ### Runtime
-- Paper API 1.21.1+ (required for Paper plugin bootstrapper)
-- CommandAPI 11.1.0
+- Paper API 26.3.build.273-stable (required for Paper plugin bootstrapper)
+- CommandAPI 12.1.0 (`commandapi-paper-shade`, shaded)
 
 ### Optional
 - WorldGuard 7.0.9+
@@ -430,8 +430,8 @@ All async operations use `CompletableFuture` for proper chaining and error handl
 
 ## Version Compatibility
 
-- Minecraft: 1.21.1+
+- Minecraft / Paper: 26.3 (build 273 or newer)
 - Paper: Required (uses NMS access)
-- Java: 21+
+- Java: 25+
 
 NMS mappings via paperweight-userdev ensure compatibility with Paper's remapped environment.
