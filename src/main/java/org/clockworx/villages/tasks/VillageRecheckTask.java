@@ -537,6 +537,8 @@ public class VillageRecheckTask extends BukkitRunnable {
             LoadedBoundaryScan scan = villageManager.scanBoundaryWithoutLoading(fresh);
             if (!scan.complete()) {
                 if (scan.missingChunks().isEmpty()) {
+                    logger.warning(LogCategory.GENERAL, "Skipping boundary recheck for village " + id
+                        + "; boundary calculation did not finish, so the saved boundary was left unchanged");
                     abort();
                     return false;
                 }

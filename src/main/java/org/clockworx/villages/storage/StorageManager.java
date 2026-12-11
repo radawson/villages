@@ -9,11 +9,13 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Supplier;
 
 /**
  * Manages storage provider lifecycle and operations.
@@ -52,6 +54,13 @@ public class StorageManager {
      * and, crucially, drain in-flight writes on shutdown so no save is lost.
      */
     private ExecutorService storageExecutor;
+
+    /**
+     * Tail of the save/load/delete chain for one village. The storage pool has at least
+     * two threads, so two full-village writes submitted independently can commit out of
+     * order. Chaining them keeps a later snapshot from being overwritten by an earlier one.
+     */
+    private final ConcurrentHashMap<UUID, CompletableFuture<Void>> villageWriteOrder = new ConcurrentHashMap<>();
     
     /**
      * Enumeration of available storage types.
@@ -238,7 +247,8 @@ public class StorageManager {
     public CompletableFuture<Void> saveVillage(Village village) {
         // Snapshot on the calling (main) thread so the async write reads a stable copy even
         // if the live village is mutated concurrently (prevents CME / torn writes).
-        return getProvider().saveVillage(village.snapshot());
+        Village copy = village.snapshot();
+        return inVillageOrder(copy.getId(), () -> getProvider().saveVillage(copy));
     }
     
     /**
@@ -248,7 +258,7 @@ public class StorageManager {
      * @return CompletableFuture with the village if found
      */
     public CompletableFuture<Optional<Village>> loadVillage(UUID id) {
-        return getProvider().loadVillage(id);
+        return inVillageOrder(id, () -> getProvider().loadVillage(id));
     }
     
     /**
@@ -302,7 +312,47 @@ public class StorageManager {
      * @return CompletableFuture with true if deleted
      */
     public CompletableFuture<Boolean> deleteVillage(UUID id) {
-        return getProvider().deleteVillage(id);
+        return inVillageOrder(id, () -> getProvider().deleteVillage(id));
+    }
+
+    /**
+     * Runs {@code operation} only after every earlier save, load, or delete of {@code id}
+     * has finished. A failed earlier operation does not block the rest of the chain.
+     * The removal of a finished tail happens after {@code compute} returns so the map is
+     * not modified while the chain link is being installed.
+     */
+    private <T> CompletableFuture<T> inVillageOrder(UUID id, Supplier<CompletableFuture<T>> operation) {
+        CompletableFuture<T> result = new CompletableFuture<>();
+        CompletableFuture<Void> next = villageWriteOrder.compute(id, (key, previous) -> {
+            CompletableFuture<Void> gate = previous == null
+                ? CompletableFuture.completedFuture(null)
+                : previous.exceptionally(error -> null);
+            return gate.thenCompose(ignored -> startInOrder(operation, result));
+        });
+        next.whenComplete((value, error) -> villageWriteOrder.remove(id, next));
+        return result;
+    }
+
+    private static <T> CompletableFuture<Void> startInOrder(Supplier<CompletableFuture<T>> operation,
+                                                            CompletableFuture<T> result) {
+        CompletableFuture<T> operationFuture;
+        try {
+            operationFuture = operation.get();
+        } catch (Throwable thrown) {
+            result.completeExceptionally(thrown);
+            return CompletableFuture.completedFuture(null);
+        }
+        if (operationFuture == null) {
+            result.completeExceptionally(new IllegalStateException("Storage operation returned no future"));
+            return CompletableFuture.completedFuture(null);
+        }
+        return operationFuture.whenComplete((value, error) -> {
+            if (error != null) {
+                result.completeExceptionally(error);
+            } else {
+                result.complete(value);
+            }
+        }).thenApply(value -> null);
     }
     
     /**

@@ -255,12 +255,10 @@ public class VillageBoundaryCalculator {
             if (!missing.isEmpty()) {
                 return LoadedBoundaryScan.incomplete(missing);
             }
-            logWarning("Failed to calculate village boundary: " + e.getMessage());
-            return LoadedBoundaryScan.complete(VillageBoundary.fromCenter(
-                bellLoc.getBlockX(),
-                bellLoc.getBlockY(),
-                bellLoc.getBlockZ()
-            ));
+            logWarning("Failed to calculate village boundary without loading chunks: " + e.getMessage());
+            // Do not invent a bell-sized boundary here. The recheck would persist it and
+            // replace a real village. The command path still has its own fallback.
+            return LoadedBoundaryScan.incomplete(Set.of());
         }
     }
 
