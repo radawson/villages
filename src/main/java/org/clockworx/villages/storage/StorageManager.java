@@ -304,10 +304,12 @@ public class StorageManager {
             if (opt.isEmpty()) {
                 return CompletableFuture.completedFuture(null);
             }
-            Village current = opt.get();
+            // YAML load returns the live cache entry. Mutating it here races the main
+            // thread, which may be reading or snapshotting that same village. Copy first.
+            Village current = opt.get().snapshot();
             current.setBoundary(boundary);
             current.setPois(poiCopy);
-            return getProvider().saveVillage(current).thenApply(ignored -> current);
+            return getProvider().saveVillage(current).thenApply(ignored -> current.snapshot());
         }));
     }
 
@@ -321,10 +323,15 @@ public class StorageManager {
      */
     public CompletableFuture<Boolean> saveGeneratedNameIfUnset(UUID id, String generatedName) {
         return inVillageOrder(id, () -> getProvider().loadVillage(id).thenCompose(opt -> {
-            if (opt.isEmpty() || generatedName == null || !opt.get().needsGeneratedName()) {
+            if (opt.isEmpty() || generatedName == null) {
                 return CompletableFuture.completedFuture(false);
             }
-            Village current = opt.get();
+            // Same as the boundary write: YAML hands back the cached instance, so the
+            // rename is applied to a copy and the cache entry is left untouched.
+            Village current = opt.get().snapshot();
+            if (!current.needsGeneratedName()) {
+                return CompletableFuture.completedFuture(false);
+            }
             current.setName(generatedName);
             return getProvider().saveVillage(current).thenApply(ignored -> true);
         }));
