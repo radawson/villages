@@ -806,7 +806,10 @@ public class VillageRecheckTask extends BukkitRunnable {
                         done();
                         return;
                     }
-                    Village fresh = opt.get();
+                    // Copy first. YAML load returns the cached instance, and the scan writes
+                    // POIs onto it. The save records the previous boundary from a later load,
+                    // which has to still be the unmodified cache entry.
+                    Village fresh = opt.get().snapshot();
                     World world = fresh.getWorld();
                     if (world == null || !fresh.hasBoundary() || fresh.getBellLocation() == null) {
                         done();

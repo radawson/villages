@@ -187,6 +187,11 @@ public class YamlStorageProvider implements StorageProvider {
             logger.debugStorage("Saving village " + village.getId() + " to YAML storage");
             lock.writeLock().lock();
             try {
+                // createSection replaces the village in the in-memory document before the
+                // file write. If that write throws, put the previous document back so the
+                // next save or shutdown flush cannot persist a write that failed.
+                String backup = config.saveToString();
+                try {
                 String path = "villages." + village.getId().toString();
                 ConfigurationSection section = config.createSection(path);
                 
@@ -284,7 +289,10 @@ public class YamlStorageProvider implements StorageProvider {
                 // Update cache
                 villageCache.put(village.getId(), village);
                 logger.debugStorage("Village " + village.getId() + " saved successfully to YAML storage");
-                
+                } catch (RuntimeException ex) {
+                    restoreConfig(backup);
+                    throw ex;
+                }
             } finally {
                 lock.writeLock().unlock();
             }
@@ -558,6 +566,19 @@ public class YamlStorageProvider implements StorageProvider {
     
     // ==================== Private Helper Methods ====================
     
+    /**
+     * Puts the in-memory document back to {@code backup} after a failed file write.
+     *
+     * @param backup the document from {@link YamlConfiguration#saveToString()} before the edit
+     */
+    private void restoreConfig(String backup) {
+        try {
+            config.loadFromString(backup);
+        } catch (org.bukkit.configuration.InvalidConfigurationException ex) {
+            logger.severe(LogCategory.STORAGE, "Could not restore villages.yml after a failed save", ex);
+        }
+    }
+
     /**
      * Saves the configuration to disk.
      */
