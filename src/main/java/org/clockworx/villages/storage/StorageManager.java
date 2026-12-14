@@ -304,11 +304,11 @@ public class StorageManager {
             if (opt.isEmpty()) {
                 return CompletableFuture.completedFuture(null);
             }
-            // YAML load returns the live cache entry. Mutating it here races the main
-            // thread, which may be reading or snapshotting that same village. Copy first.
-            Village current = opt.get().snapshot();
-            current.setBoundary(boundary);
-            current.setPois(poiCopy);
+            // YAML load returns the live cache entry. Update that same instance so a
+            // command still holding it sees the new boundary, and so a later save of it
+            // does not write the old one back. The field update is locked inside Village.
+            Village current = opt.get();
+            current.applyRecalculatedBoundary(boundary, poiCopy);
             return getProvider().saveVillage(current).thenApply(ignored -> current.snapshot());
         }));
     }
@@ -326,13 +326,12 @@ public class StorageManager {
             if (opt.isEmpty() || generatedName == null) {
                 return CompletableFuture.completedFuture(false);
             }
-            // Same as the boundary write: YAML hands back the cached instance, so the
-            // rename is applied to a copy and the cache entry is left untouched.
-            Village current = opt.get().snapshot();
-            if (!current.needsGeneratedName()) {
+            // Update the cached instance in place. The check and the write share Village's
+            // state lock, so a player rename cannot land between them.
+            Village current = opt.get();
+            if (!current.setGeneratedNameIfUnset(generatedName)) {
                 return CompletableFuture.completedFuture(false);
             }
-            current.setName(generatedName);
             return getProvider().saveVillage(current).thenApply(ignored -> true);
         }));
     }
