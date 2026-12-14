@@ -246,6 +246,16 @@ public class Village {
     public boolean hasName() {
         return name != null && !name.isEmpty();
     }
+
+    /**
+     * True when auto-naming may replace the stored name.
+     * A missing name, or a name that is still the village UUID, has not been chosen by a player.
+     *
+     * @return true when a generated name is still allowed
+     */
+    public boolean needsGeneratedName() {
+        return !hasName() || id.toString().equals(name);
+    }
     
     /**
      * Gets the X coordinate of the village bell.

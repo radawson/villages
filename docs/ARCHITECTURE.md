@@ -264,7 +264,7 @@ Located in `org.clockworx.villages.tasks`:
 - Scans chunks the server already has loaded for bells
 - Merges bells into existing villages if within boundaries
 - Recalculates boundaries for existing villages to catch POI changes
-- The recheck never joins a storage future. Database work finishes on the storage executor and continues on Paper's global region scheduler. Chunk loads are limited by `performance.recheck-chunks-per-tick` (default 8). A village whose bell chunk is not already loaded is skipped. Tickets for a village are released when its inspection finishes, before the MySQL commit returns. A failed POI lookup does not save a new boundary. Per-chunk log lines are verbose-only; each run logs one summary with duration, chunks, villages, and database time.
+- The recheck never joins a storage future. Database work finishes on the storage executor and continues on Paper's global region scheduler. Chunk loads are limited by `performance.recheck-chunks-per-tick` (default 8). A village whose bell chunk is not already loaded is skipped, and a bell that unloads before its lookup finishes is skipped too. Tickets for a village are released when its inspection finishes. The boundary write re-reads the current row and updates only the boundary and POIs; auto-naming writes only while the stored name is still unset. The run stays marked in progress until those writes finish. A failed POI lookup does not save a new boundary. Per-chunk log lines are verbose-only; each run logs one summary with duration, chunks, villages, and database time.
 
 ### BlueMap Integration
 

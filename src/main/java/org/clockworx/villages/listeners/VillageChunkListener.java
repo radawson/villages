@@ -114,8 +114,12 @@ public class VillageChunkListener implements Listener {
         // executor); the returned future completes on the main thread, so the sign placement
         // in thenAccept runs on the main thread and may safely touch the Bukkit API.
         villageManager.getOrCreateVillageAsync(bellBlock)
-            .thenAccept(village ->
-                signManager.placeSignsAroundBell(bellBlock, village.getId(), village.getName()))
+            .thenAccept(village -> {
+                if (village == null || !villageManager.isBellResident(bellBlock)) {
+                    return;
+                }
+                signManager.placeSignsAroundBell(bellBlock, village.getId(), village.getName());
+            })
             .exceptionally(ex -> {
                 if (logger != null) {
                     logger.warning(LogCategory.GENERAL, "Failed to process bell at "

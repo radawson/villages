@@ -3,6 +3,8 @@ package org.clockworx.villages.storage;
 import org.bukkit.World;
 import org.clockworx.villages.VillagesPlugin;
 import org.clockworx.villages.model.Village;
+import org.clockworx.villages.model.VillageBoundary;
+import org.clockworx.villages.model.VillagePoi;
 import org.clockworx.villages.util.PluginLogger;
 
 import java.util.List;
@@ -282,6 +284,50 @@ public class StorageManager {
         // if the live village is mutated concurrently (prevents CME / torn writes).
         Village copy = village.snapshot();
         return inVillageOrder(copy.getId(), () -> getProvider().saveVillage(copy));
+    }
+
+    /**
+     * Writes a recalculated boundary and its POIs onto the row that is current when this
+     * village's write turn arrives. Name, entrances, and the other fields are re-read then,
+     * so a rename or entrance edit saved while the recheck was scanning is kept.
+     * The provider is called directly: this method is already inside {@link #inVillageOrder},
+     * and a nested call would wait on itself.
+     *
+     * @param id the village to update
+     * @param boundary the boundary calculated from loaded chunks
+     * @param pois the POIs that produced that boundary
+     * @return the row that was written, or null when the village is already gone
+     */
+    public CompletableFuture<Village> saveRecalculatedBoundary(UUID id, VillageBoundary boundary, List<VillagePoi> pois) {
+        List<VillagePoi> poiCopy = pois == null ? List.of() : List.copyOf(pois);
+        return inVillageOrder(id, () -> getProvider().loadVillage(id).thenCompose(opt -> {
+            if (opt.isEmpty()) {
+                return CompletableFuture.completedFuture(null);
+            }
+            Village current = opt.get();
+            current.setBoundary(boundary);
+            current.setPois(poiCopy);
+            return getProvider().saveVillage(current).thenApply(ignored -> current);
+        }));
+    }
+
+    /**
+     * Stores a generated name only when the current row still has no player name.
+     * A name equal to the village UUID still counts as unset.
+     *
+     * @param id the village to name
+     * @param generatedName the name computed from the terrain
+     * @return true when the name was written
+     */
+    public CompletableFuture<Boolean> saveGeneratedNameIfUnset(UUID id, String generatedName) {
+        return inVillageOrder(id, () -> getProvider().loadVillage(id).thenCompose(opt -> {
+            if (opt.isEmpty() || generatedName == null || !opt.get().needsGeneratedName()) {
+                return CompletableFuture.completedFuture(false);
+            }
+            Village current = opt.get();
+            current.setName(generatedName);
+            return getProvider().saveVillage(current).thenApply(ignored -> true);
+        }));
     }
     
     /**

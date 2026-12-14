@@ -29,6 +29,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -85,6 +86,10 @@ public class VillageRecheckTask extends BukkitRunnable {
     private int loadsStartedThisTick;
     private long runStartedNanos;
     private boolean runClosed;
+    private boolean inspectionDone;
+    private int runGeneration;
+    /** Boundary and name writes still in flight. The overlap guard stays up until this is zero. */
+    private final AtomicInteger pendingWrites = new AtomicInteger();
     private Totals totals = new Totals();
 
     /**
@@ -116,6 +121,9 @@ public class VillageRecheckTask extends BukkitRunnable {
         recheckRunning = true;
         stopping = false;
         runClosed = false;
+        inspectionDone = false;
+        runGeneration++;
+        pendingWrites.set(0);
         totals = new Totals();
         dbNanos.set(0);
         runStartedNanos = System.nanoTime();
@@ -168,13 +176,19 @@ public class VillageRecheckTask extends BukkitRunnable {
         }
         BellWork bell = bells.get(index);
         Runnable next = () -> processBells(bells, index + 1, then);
+        // The bell was snapshotted at the start of the run. If its chunk unloaded during
+        // an earlier lookup, skip it instead of reading the block and loading the chunk back.
+        if (!villageManager.isBellResident(bell.block)) {
+            later(next);
+            return;
+        }
         if (bell.existingUuid == null) {
             trackDb(villageManager.getOrCreateVillageAsync(bell.block)).whenComplete((village, error) -> onGlobal(() -> {
                 try {
                     if (error != null) {
                         logger.warning(LogCategory.GENERAL, "Recheck could not register bell at "
-                            + bell.block.getLocation() + ": " + error.getMessage(), error);
-                    } else if (village != null) {
+                            + bell.where + ": " + error.getMessage(), error);
+                    } else if (village != null && villageManager.isBellResident(bell.block)) {
                         signManager.placeSignsAroundBell(bell.block, village.getId(), village.getName());
                         totals.bellsMerged++;
                     }
@@ -191,7 +205,7 @@ public class VillageRecheckTask extends BukkitRunnable {
                 if (error != null) {
                     logger.warning(LogCategory.GENERAL, "Recheck could not load bell village "
                         + bell.existingUuid + ": " + error.getMessage(), error);
-                } else if (opt != null && opt.isPresent()) {
+                } else if (opt != null && opt.isPresent() && villageManager.isBellResident(bell.block)) {
                     Village village = opt.get();
                     signManager.placeSignsAroundBell(bell.block, village.getId(), village.getName());
                 }
@@ -293,7 +307,8 @@ public class VillageRecheckTask extends BukkitRunnable {
         while (!stopping && runnable()) {
             VillageJob job = pendingJobs.poll();
             if (job == null) {
-                finishRun();
+                inspectionDone = true;
+                maybeFinishAfterWrites();
                 return;
             }
             activeJob = job;
@@ -366,6 +381,33 @@ public class VillageRecheckTask extends BukkitRunnable {
     private <T> CompletableFuture<T> trackDb(CompletableFuture<T> future) {
         long started = System.nanoTime();
         return future.whenComplete((value, error) -> dbNanos.addAndGet(System.nanoTime() - started));
+    }
+
+    /**
+     * Counts a boundary or name write toward this run. Chunk tickets are released by the
+     * job that submitted it; the overlap guard stays set until the write finishes so the
+     * next hour cannot start while that commit is still in flight, and its time stays in
+     * this run's summary.
+     */
+    private void trackWrite(CompletableFuture<?> future) {
+        int generation = runGeneration;
+        pendingWrites.incrementAndGet();
+        future.whenComplete((value, error) -> {
+            if (generation != runGeneration) {
+                return;
+            }
+            if (pendingWrites.decrementAndGet() == 0) {
+                onGlobal(this::maybeFinishAfterWrites);
+            }
+        });
+    }
+
+    /** Logs the summary once inspection is done and every submitted write has settled. */
+    private void maybeFinishAfterWrites() {
+        if (runClosed || !inspectionDone || pendingWrites.get() > 0) {
+            return;
+        }
+        finishRun();
     }
 
     /**
@@ -608,10 +650,7 @@ public class VillageRecheckTask extends BukkitRunnable {
     }
 
     private static boolean needsGeneratedName(Village village) {
-        if (!village.hasName() || village.getName() == null) {
-            return !village.hasName();
-        }
-        return village.getId().toString().equals(village.getName());
+        return village.needsGeneratedName();
     }
 
     private enum Phase {
@@ -631,9 +670,14 @@ public class VillageRecheckTask extends BukkitRunnable {
         private final Block block;
         private final UUID existingUuid;
 
+        /** Coordinates captured while the chunk was loaded, so a log line does not reload it. */
+        private final String where;
+
         private BellWork(Block block, UUID existingUuid) {
             this.block = block;
             this.existingUuid = existingUuid;
+            this.where = block.getWorld().getName() + " "
+                + block.getX() + ", " + block.getY() + ", " + block.getZ();
         }
     }
 
@@ -789,13 +833,25 @@ public class VillageRecheckTask extends BukkitRunnable {
                     }
                     // Submit the write and keep going. Waiting here used to pin the server
                     // thread for the whole MySQL commit, and the chunk tickets stayed held.
-                    trackDb(villageManager.commitRecalculatedBoundary(fresh, scan.boundary()))
-                        .whenComplete((value, saveError) -> {
-                            if (saveError != null) {
-                                logger.warning(LogCategory.GENERAL, "Could not save boundary for village " + id
-                                    + ": " + saveError.getMessage(), saveError);
+                trackWrite(trackDb(villageManager.commitRecalculatedBoundary(fresh, scan.boundary()))
+                    .whenComplete((saved, saveError) -> {
+                        if (saveError != null) {
+                            logger.warning(LogCategory.GENERAL, "Could not save boundary for village " + id
+                                + ": " + saveError.getMessage(), saveError);
+                            return;
+                        }
+                        if (saved == null) {
+                            return;
+                        }
+                        // Markers use the row that was written, which still has a rename that
+                        // landed while the scan was waiting. This hop does not delay the summary.
+                        onGlobal(() -> {
+                            if (plugin.getBlueMapIntegration() != null
+                                && plugin.getBlueMapIntegration().isEnabled()) {
+                                plugin.getBlueMapIntegration().getMarkerManager().updateVillageMarkers(saved);
                             }
                         });
+                    }));
                     totals.villagesRecalculated++;
                     releaseExcept(this, namingChunks(fresh));
                     phase = Phase.NAME;
@@ -858,14 +914,39 @@ public class VillageRecheckTask extends BukkitRunnable {
             }
             String generatedName = nameGenerator.generateName(fresh, true);
             if (generatedName != null) {
-                trackDb(villageManager.setVillageName(fresh, generatedName)).whenComplete((value, error) -> {
-                    if (error != null) {
-                        logger.warning(LogCategory.GENERAL, "Could not save name for village " + id
-                            + ": " + error.getMessage(), error);
+                // The save re-reads the row and writes only when the name is still unset.
+                // Counting the write keeps the summary from running before that commit returns.
+                CompletableFuture<Void> accounted = new CompletableFuture<>();
+                trackWrite(accounted);
+                trackDb(storageManager.saveGeneratedNameIfUnset(id, generatedName)).whenComplete((wrote, error) -> {
+                    Runnable tally = () -> {
+                        try {
+                            if (error != null) {
+                                logger.warning(LogCategory.GENERAL, "Could not save name for village " + id
+                                    + ": " + error.getMessage(), error);
+                            } else if (Boolean.TRUE.equals(wrote)) {
+                                fresh.setName(generatedName);
+                                if (plugin.getBlueMapIntegration() != null
+                                    && plugin.getBlueMapIntegration().isEnabled()) {
+                                    plugin.getBlueMapIntegration().getMarkerManager().updateVillageMarkers(fresh);
+                                }
+                                totals.villagesNamed++;
+                                logger.debug(LogCategory.GENERAL, "Auto-named village " + id + " to: " + generatedName);
+                            }
+                        } finally {
+                            accounted.complete(null);
+                        }
+                    };
+                    if (Bukkit.isPrimaryThread()) {
+                        tally.run();
+                        return;
+                    }
+                    try {
+                        plugin.getServer().getGlobalRegionScheduler().execute(plugin, tally);
+                    } catch (RuntimeException ex) {
+                        accounted.complete(null);
                     }
                 });
-                totals.villagesNamed++;
-                logger.debug(LogCategory.GENERAL, "Auto-named village " + id + " to: " + generatedName);
             }
             done();
         }

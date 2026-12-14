@@ -11,7 +11,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Main-thread storage waits** - The hourly recheck called `CompletableFuture.join` from `VillageManager.saveVillage` and `VillageRecheckTask.loadFresh`. On a slow MySQL commit that is a multi-second stall. Storage futures are now continued with callbacks. Bukkit work hops back to Paper's global region scheduler and does not wait on the database.
 - **Chunk load spike** - The recheck loaded every saved village and held the columns with plugin tickets, which also made villager AI tick them. Villages whose bell chunk is not already loaded are skipped. Loads that do run are limited by `performance.recheck-chunks-per-tick` (default 8), one village at a time, and the tickets are released when that village's inspection finishes. A POI lookup error still skips the boundary save.
 - **Recheck overlap** - A new hour does not start a second recheck while the previous one is still running.
-- **Per-chunk log spam** - Chunk-load debug lines moved behind `debug.verbose`. Each recheck logs one summary with duration, bells, villages recalculated, villages skipped, chunks loaded, and database time.
+- **Per-chunk log spam** - Chunk-load debug lines moved behind `debug.verbose`. Verbose lines are written to the log file only when debug and verbose are both on. Each recheck logs one summary with duration, bells, villages recalculated, villages skipped, chunks loaded, and database time.
+- **Stale recheck saves** - A boundary commit re-reads the current row and writes the new boundary and POIs, leaving a rename or entrance that was saved while the scan waited. Auto-naming writes only when the stored name is still unset. The recheck stays in progress until those writes finish; chunk tickets are still released when inspection finishes.
+- **Unloaded bells** - A bell whose chunk is no longer loaded when its lookup finishes is skipped, so the recheck does not reload that column to register it or place signs.
 
 ### Changed
 - Plugin version is 0.5.3
