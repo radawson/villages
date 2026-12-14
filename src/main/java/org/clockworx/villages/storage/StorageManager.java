@@ -308,8 +308,14 @@ public class StorageManager {
             // command still holding it sees the new boundary, and so a later save of it
             // does not write the old one back. The field update is locked inside Village.
             Village current = opt.get();
+            VillageBoundary previousBoundary = current.getBoundary();
+            List<VillagePoi> previousPois = current.getPois();
             current.applyRecalculatedBoundary(boundary, poiCopy);
-            return getProvider().saveVillage(current).thenApply(ignored -> current.snapshot());
+            return getProvider().saveVillage(current).whenComplete((ignored, error) -> {
+                if (error != null) {
+                    current.revertBoundaryIfStill(boundary, poiCopy, previousBoundary, previousPois);
+                }
+            }).thenApply(ignored -> current.snapshot());
         }));
     }
 
@@ -329,10 +335,16 @@ public class StorageManager {
             // Update the cached instance in place. The check and the write share Village's
             // state lock, so a player rename cannot land between them.
             Village current = opt.get();
+            String previousName = current.getName();
             if (!current.setGeneratedNameIfUnset(generatedName)) {
                 return CompletableFuture.completedFuture(false);
             }
-            return getProvider().saveVillage(current).thenApply(ignored -> true);
+            String appliedName = current.getName();
+            return getProvider().saveVillage(current).whenComplete((ignored, error) -> {
+                if (error != null) {
+                    current.revertGeneratedNameIfStill(appliedName, previousName);
+                }
+            }).thenApply(ignored -> true);
         }));
     }
     

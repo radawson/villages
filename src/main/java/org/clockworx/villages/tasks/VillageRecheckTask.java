@@ -925,10 +925,16 @@ public class VillageRecheckTask extends BukkitRunnable {
                                 logger.warning(LogCategory.GENERAL, "Could not save name for village " + id
                                     + ": " + error.getMessage(), error);
                             } else if (Boolean.TRUE.equals(wrote)) {
-                                fresh.setName(generatedName);
+                                // Markers use a copy. setName on fresh would write the generated
+                                // name back onto YAML's cache entry if a player renamed it
+                                // while this callback was waiting.
+                                Village markers = fresh.snapshot();
+                                if (markers.needsGeneratedName()) {
+                                    markers.setName(generatedName);
+                                }
                                 if (plugin.getBlueMapIntegration() != null
                                     && plugin.getBlueMapIntegration().isEnabled()) {
-                                    plugin.getBlueMapIntegration().getMarkerManager().updateVillageMarkers(fresh);
+                                    plugin.getBlueMapIntegration().getMarkerManager().updateVillageMarkers(markers);
                                 }
                                 totals.villagesNamed++;
                                 logger.debug(LogCategory.GENERAL, "Auto-named village " + id + " to: " + generatedName);

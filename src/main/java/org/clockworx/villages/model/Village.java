@@ -313,6 +313,47 @@ public class Village {
             touch();
         }
     }
+
+    /**
+     * Undoes {@link #applyRecalculatedBoundary} when the disk write failed and nobody has
+     * replaced those fields since. A newer boundary or POI list is left alone.
+     *
+     * @param appliedBoundary the boundary this recheck installed
+     * @param appliedPois the POIs this recheck installed
+     * @param previousBoundary the boundary to restore
+     * @param previousPois the POIs to restore
+     */
+    public void revertBoundaryIfStill(VillageBoundary appliedBoundary, List<VillagePoi> appliedPois,
+                                      VillageBoundary previousBoundary, List<VillagePoi> previousPois) {
+        synchronized (stateLock) {
+            if (this.boundary != appliedBoundary || !this.pois.equals(appliedPois == null ? List.of() : appliedPois)) {
+                return;
+            }
+            this.boundary = previousBoundary;
+            this.pois.clear();
+            if (previousPois != null) {
+                this.pois.addAll(previousPois);
+            }
+            touch();
+        }
+    }
+
+    /**
+     * Undoes a generated name when the disk write failed and the name is still the one
+     * this recheck stored. A player rename is left alone.
+     *
+     * @param appliedName the name this recheck stored
+     * @param previousName the name to restore, which may be null
+     */
+    public void revertGeneratedNameIfStill(String appliedName, String previousName) {
+        synchronized (stateLock) {
+            if (appliedName == null || !appliedName.equals(this.name)) {
+                return;
+            }
+            this.name = previousName;
+            touch();
+        }
+    }
     
     /**
      * Gets the X coordinate of the village bell.
