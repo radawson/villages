@@ -1,5 +1,6 @@
 package org.clockworx.villages.tasks;
 
+import io.papermc.paper.threadedregions.scheduler.ScheduledTask;
 import org.bukkit.Bukkit;
 import org.bukkit.Chunk;
 import org.bukkit.World;
@@ -26,31 +27,29 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Periodic task that rechecks villages for bell merging and boundary recalculation.
  *
- * <p>The bell scan only reads chunks {@link World#getLoadedChunks()} already returned.
- * Boundary recalculation and naming used to call {@code World.getChunkAt} and then
- * {@code PoiManager.getInRange} / {@code getHighestBlockYAt}, which load chunks on the
- * main thread. This task loads those columns with {@code getChunkAtAsync} through a
- * bounded queue, keeps them loaded with a plugin chunk ticket until the inspection
- * that needs them has finished, and grows the loaded set as the POI flood fill
- * reaches new columns. A village whose connected area exceeds the chunk cap is
- * skipped instead of falling back to a synchronous load, and an incomplete scan
- * is never saved. Each village is reloaded from storage on the main thread
- * immediately before it is scanned. The boundary write is finished before naming
- * reloads the village, so the save is not a snapshot taken before the chunks
- * were loaded and the name pass sees the boundary just written.</p>
+ * <p>The hourly run used to block the server thread in two ways. {@code CompletableFuture.join}
+ * waited on MySQL (a commit on slow storage takes seconds), and {@code getChunkAtAsync} for
+ * every saved village pulled tens of thousands of columns in and held them with plugin
+ * tickets, so villager AI ticked all of them. This task never joins a storage future.
+ * Database work stays on the storage executor; when the result is needed for the Bukkit
+ * API it is continued on Paper's global region scheduler, which is the thread that owns
+ * this task. Chunk loads are capped per server tick
+ * ({@code performance.recheck-chunks-per-tick}) and only villages whose bell chunk is
+ * already loaded are inspected. Tickets are dropped as soon as that village's inspection
+ * finishes, before the database write returns. A POI lookup that fails does not save a
+ * replacement boundary.</p>
  *
  * @author Clockworx
  * @since 0.2.4
  */
 public class VillageRecheckTask extends BukkitRunnable {
-
-    /** Outstanding getChunkAtAsync calls across every village in this run. */
-    private static final int MAX_IN_FLIGHT = 32;
 
     /** Stop expanding one village rather than load an unbounded region. */
     private static final int MAX_CHUNKS_PER_VILLAGE = 2048;
@@ -67,13 +66,25 @@ public class VillageRecheckTask extends BukkitRunnable {
     private final PluginLogger logger;
     private final VillageNameGenerator nameGenerator;
 
-    /** True while a run still has chunk loads or inspections in flight. */
+    /** True from the start of a run until its summary is logged. The next hour skips if this is set. */
     private volatile boolean recheckRunning;
 
+    /** Set when the hourly task is cancelled so in-flight callbacks do not start more work. */
+    private volatile boolean stopping;
+
     private final ArrayDeque<ChunkRequest> loadQueue = new ArrayDeque<>();
+    private final ArrayDeque<VillageJob> pendingJobs = new ArrayDeque<>();
     private final Map<String, Map<Long, Integer>> ticketCounts = new HashMap<>();
+    private final AtomicLong dbNanos = new AtomicLong();
+
+    private ScheduledTask tickTask;
+    private VillageJob activeJob;
     private int inFlight;
-    private int jobsLeft;
+    private int chunksPerTick = 8;
+    private int budgetTick = -1;
+    private int loadsStartedThisTick;
+    private long runStartedNanos;
+    private boolean runClosed;
     private Totals totals = new Totals();
 
     /**
@@ -99,76 +110,237 @@ public class VillageRecheckTask extends BukkitRunnable {
     @Override
     public void run() {
         if (recheckRunning) {
-            logger.debug(LogCategory.GENERAL, "Skipping village recheck; the previous run is still loading chunks");
+            logger.info(LogCategory.GENERAL, "Skipping village recheck; the previous run is still in progress");
             return;
         }
         recheckRunning = true;
+        stopping = false;
+        runClosed = false;
         totals = new Totals();
-        logger.debug(LogCategory.GENERAL, "Starting periodic village recheck");
+        dbNanos.set(0);
+        runStartedNanos = System.nanoTime();
+        chunksPerTick = plugin.getConfigManager().getRecheckChunksPerTick();
+        loadQueue.clear();
+        pendingJobs.clear();
+        activeJob = null;
+        inFlight = 0;
+        startTicker();
 
-        List<VillageJob> jobs = new ArrayList<>();
-        try {
-            for (World world : plugin.getServer().getWorlds()) {
-                logger.debug(LogCategory.GENERAL, "Rechecking villages in world: " + world.getName());
-                Chunk[] loadedChunks = world.getLoadedChunks();
-                logger.debug(LogCategory.GENERAL, "Found " + loadedChunks.length + " loaded chunks in " + world.getName());
-
-                for (Chunk chunk : loadedChunks) {
-                    List<Block> bells = villageManager.findBellsInChunk(chunk);
-                    totals.bellsFound += bells.size();
-                    for (Block bellBlock : bells) {
-                        UUID existingUuid = villageManager.getUuidFromPdc(bellBlock);
-                        if (existingUuid == null) {
-                            Village village = villageManager.getOrCreateVillage(bellBlock);
-                            if (village != null) {
-                                signManager.placeSignsAroundBell(bellBlock, village.getId(), village.getName());
-                                totals.bellsMerged++;
-                                logger.debug(LogCategory.GENERAL, "Processed new bell at " + bellBlock.getLocation()
-                                    + " for village " + village.getId());
-                            }
-                        } else {
-                            Optional<Village> village = villageManager.getVillage(existingUuid);
-                            if (village.isPresent()) {
-                                signManager.placeSignsAroundBell(bellBlock, village.get().getId(), village.get().getName());
-                            }
-                        }
-                    }
-                }
-
-                for (Village village : storageManager.loadVillagesInWorld(world).join()) {
-                    if (village.hasBoundary() && village.getBellLocation() != null && village.getWorld() != null) {
-                        jobs.add(new VillageJob(village.getId(), world.getName(), village.getBellX(), village.getBellZ()));
-                    }
+        // Snapshot the bells that are already in memory. This does not touch storage
+        // and does not load chunks. New bells are resolved afterwards, off the server thread.
+        List<BellWork> bells = new ArrayList<>();
+        List<World> worlds = new ArrayList<>(plugin.getServer().getWorlds());
+        for (World world : worlds) {
+            Chunk[] loadedChunks = world.getLoadedChunks();
+            logger.debug(LogCategory.GENERAL, "Rechecking " + loadedChunks.length
+                + " already-loaded chunks in " + world.getName());
+            for (Chunk chunk : loadedChunks) {
+                List<Block> found = villageManager.findBellsInChunk(chunk);
+                totals.bellsFound += found.size();
+                for (Block bell : found) {
+                    bells.add(new BellWork(bell, villageManager.getUuidFromPdc(bell)));
                 }
             }
-        } catch (RuntimeException ex) {
-            recheckRunning = false;
-            throw ex;
         }
+        processBells(bells, 0, () -> loadSavedVillages(worlds));
+    }
 
-        if (jobs.isEmpty()) {
-            logSummary();
-            recheckRunning = false;
+    @Override
+    public synchronized void cancel() throws IllegalStateException {
+        stopping = true;
+        finishRun();
+        super.cancel();
+    }
+
+    /**
+     * Resolves one bell at a time. Each lookup returns on the storage executor;
+     * signs are placed back on the global region thread. The main thread is not
+     * held across the database round-trip.
+     */
+    private void processBells(List<BellWork> bells, int index, Runnable then) {
+        if (stopping || !runnable()) {
+            finishRun();
             return;
         }
+        if (index >= bells.size()) {
+            then.run();
+            return;
+        }
+        BellWork bell = bells.get(index);
+        Runnable next = () -> processBells(bells, index + 1, then);
+        if (bell.existingUuid == null) {
+            trackDb(villageManager.getOrCreateVillageAsync(bell.block)).whenComplete((village, error) -> onGlobal(() -> {
+                try {
+                    if (error != null) {
+                        logger.warning(LogCategory.GENERAL, "Recheck could not register bell at "
+                            + bell.block.getLocation() + ": " + error.getMessage(), error);
+                    } else if (village != null) {
+                        signManager.placeSignsAroundBell(bell.block, village.getId(), village.getName());
+                        totals.bellsMerged++;
+                    }
+                } catch (RuntimeException ex) {
+                    logger.warning(LogCategory.GENERAL, "Recheck failed while registering a bell: "
+                        + ex.getMessage(), ex);
+                }
+                later(next);
+            }));
+            return;
+        }
+        trackDb(storageManager.loadVillage(bell.existingUuid)).whenComplete((opt, error) -> onGlobal(() -> {
+            try {
+                if (error != null) {
+                    logger.warning(LogCategory.GENERAL, "Recheck could not load bell village "
+                        + bell.existingUuid + ": " + error.getMessage(), error);
+                } else if (opt != null && opt.isPresent()) {
+                    Village village = opt.get();
+                    signManager.placeSignsAroundBell(bell.block, village.getId(), village.getName());
+                }
+            } catch (RuntimeException ex) {
+                logger.warning(LogCategory.GENERAL, "Recheck failed while loading a bell village: "
+                    + ex.getMessage(), ex);
+            }
+            later(next);
+        }));
+    }
 
-        jobsLeft = jobs.size();
-        for (VillageJob job : jobs) {
+    /** Next server tick, so a chain of already-complete futures cannot nest on this thread. */
+    private void later(Runnable action) {
+        if (!runnable()) {
+            finishRun();
+            return;
+        }
+        try {
+            plugin.getServer().getGlobalRegionScheduler().run(plugin, task -> {
+                if (runnable()) {
+                    action.run();
+                } else {
+                    finishRun();
+                }
+            });
+        } catch (RuntimeException ex) {
+            finishRun();
+        }
+    }
+
+    /**
+     * Loads each world's village list without blocking. Villages whose bell chunk is
+     * not currently loaded are counted and skipped: forcing those columns in is what
+     * loaded tens of thousands of chunks on an empty server.
+     */
+    private void loadSavedVillages(List<World> worlds) {
+        if (stopping || !runnable()) {
+            finishRun();
+            return;
+        }
+        if (worlds.isEmpty()) {
+            beginJobs();
+            return;
+        }
+        List<CompletableFuture<List<Village>>> loads = new ArrayList<>();
+        for (World world : worlds) {
+            loads.add(trackDb(storageManager.loadVillagesInWorld(world)));
+        }
+        CompletableFuture.allOf(loads.toArray(CompletableFuture[]::new)).whenComplete((ignored, error) -> onGlobal(() -> {
+            if (stopping || !runnable()) {
+                finishRun();
+                return;
+            }
+            try {
+                if (error != null) {
+                    logger.warning(LogCategory.GENERAL, "Recheck could not list villages: " + error.getMessage(), error);
+                }
+                for (CompletableFuture<List<Village>> load : loads) {
+                    if (!load.isDone() || load.isCompletedExceptionally() || load.isCancelled()) {
+                        continue;
+                    }
+                    for (Village village : load.getNow(List.of())) {
+                        considerVillage(village);
+                    }
+                }
+                beginJobs();
+            } catch (RuntimeException ex) {
+                logger.warning(LogCategory.GENERAL, "Recheck failed while listing villages: " + ex.getMessage(), ex);
+                finishRun();
+            }
+        }));
+    }
+
+    private void considerVillage(Village village) {
+        if (!village.hasBoundary()) {
+            return;
+        }
+        World world = Bukkit.getWorld(village.getWorldName());
+        int chunkX = chunkIndex(village.getBellX(), 0);
+        int chunkZ = chunkIndex(village.getBellZ(), 0);
+        if (world == null || !world.isChunkLoaded(chunkX, chunkZ)) {
+            totals.skippedUnloaded++;
+            logger.verbose(LogCategory.GENERAL, "Skipping village " + village.getId()
+                + "; its bell chunk is not loaded");
+            return;
+        }
+        pendingJobs.add(new VillageJob(village.getId(), world.getName(), village.getBellX(), village.getBellZ()));
+    }
+
+    private void beginJobs() {
+        if (stopping || !runnable()) {
+            finishRun();
+            return;
+        }
+        startNextJob();
+    }
+
+    private void startNextJob() {
+        while (!stopping && runnable()) {
+            VillageJob job = pendingJobs.poll();
+            if (job == null) {
+                finishRun();
+                return;
+            }
+            activeJob = job;
             try {
                 job.start();
             } catch (RuntimeException ex) {
                 logger.warning(LogCategory.GENERAL, "Village recheck failed to start for " + job.id
                     + ": " + ex.getMessage(), ex);
-                job.abort();
+                job.settle();
             }
+            if (!job.settled) {
+                return;
+            }
+        }
+        finishRun();
+    }
+
+    private void startTicker() {
+        if (tickTask != null) {
+            return;
+        }
+        // One server tick between budgets. Paper runs this on the global region thread,
+        // the same thread the hourly task uses, so chunk tickets are taken and released there.
+        tickTask = plugin.getServer().getGlobalRegionScheduler().runAtFixedRate(plugin, task -> {
+            if (!recheckRunning || stopping) {
+                return;
+            }
+            pump();
+        }, 1L, 1L);
+    }
+
+    private void stopTicker() {
+        if (tickTask != null) {
+            tickTask.cancel();
+            tickTask = null;
         }
     }
 
     private boolean runnable() {
-        return plugin.isEnabled() && !isCancelled();
+        return plugin.isEnabled() && !isCancelled() && !stopping;
     }
 
-    private void onMain(Runnable action) {
+    /**
+     * Continues on the global region thread. Inline when already there, so a callback
+     * that Paper delivered on that thread does not wait an extra tick. Never blocks.
+     */
+    private void onGlobal(Runnable action) {
         if (!runnable()) {
             return;
         }
@@ -177,19 +349,45 @@ public class VillageRecheckTask extends BukkitRunnable {
             return;
         }
         try {
-            plugin.getServer().getScheduler().runTask(plugin, action);
-        } catch (Exception ignored) {
+            plugin.getServer().getGlobalRegionScheduler().execute(plugin, () -> {
+                if (runnable()) {
+                    action.run();
+                }
+            });
+        } catch (RuntimeException ex) {
             // Plugin disabled between the check and the schedule.
         }
     }
 
+    /**
+     * Records how long a storage future took. The addition runs when the future
+     * completes, on the storage executor, and does not hop to the server thread.
+     */
+    private <T> CompletableFuture<T> trackDb(CompletableFuture<T> future) {
+        long started = System.nanoTime();
+        return future.whenComplete((value, error) -> dbNanos.addAndGet(System.nanoTime() - started));
+    }
+
+    /**
+     * @return how many chunk starts are left in the current server tick
+     */
+    private int budgetRemaining() {
+        int tick = plugin.getServer().getCurrentTick();
+        if (budgetTick != tick) {
+            budgetTick = tick;
+            loadsStartedThisTick = 0;
+        }
+        return chunksPerTick - loadsStartedThisTick;
+    }
+
     private void pump() {
         if (!Bukkit.isPrimaryThread()) {
-            onMain(this::pump);
+            onGlobal(this::pump);
             return;
         }
-        while (inFlight < MAX_IN_FLIGHT && !loadQueue.isEmpty()) {
+        while (budgetRemaining() > 0 && inFlight < chunksPerTick && !loadQueue.isEmpty()) {
             ChunkRequest req = loadQueue.poll();
+            loadsStartedThisTick++;
             if (req.job.settled || !runnable()) {
                 req.job.chunkFinished(false);
                 continue;
@@ -210,12 +408,16 @@ public class VillageRecheckTask extends BukkitRunnable {
                 continue;
             }
             inFlight++;
+            totals.chunksLoaded++;
+            logger.verbose(LogCategory.GENERAL, "Recheck loading chunk " + req.x + ", " + req.z
+                + " in " + req.worldName);
             try {
                 world.getChunkAtAsync(req.x, req.z, true)
                     .orTimeout(LOAD_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                     .whenComplete((chunk, error) -> finishAsyncLoad(req, chunk, error));
             } catch (RuntimeException ex) {
                 inFlight--;
+                totals.chunksLoaded--;
                 req.job.chunkFinished(false);
             }
         }
@@ -224,31 +426,28 @@ public class VillageRecheckTask extends BukkitRunnable {
     private void finishAsyncLoad(ChunkRequest req, Chunk chunk, Throwable error) {
         Runnable work = () -> {
             inFlight = Math.max(0, inFlight - 1);
+            boolean ok = false;
             try {
-                boolean ok = false;
-                try {
-                    World world = Bukkit.getWorld(req.worldName);
-                    boolean loaded = error == null && chunk != null && world != null
-                        && world.isChunkLoaded(req.x, req.z);
-                    // Ticket only while the column is already resident. addPluginChunkTicket
-                    // calls getChunkAt when the ticket is new, which would block if it had unloaded.
-                    ok = loaded && runnable() && !req.job.settled && retain(world, req);
-                } catch (RuntimeException ex) {
-                    ok = false;
-                }
-                req.job.chunkFinished(ok);
-            } finally {
-                pump();
+                World world = Bukkit.getWorld(req.worldName);
+                boolean loaded = error == null && chunk != null && world != null
+                    && world.isChunkLoaded(req.x, req.z);
+                // Ticket only while the column is already resident. addPluginChunkTicket
+                // calls getChunkAt when the ticket is new, which would block if it had unloaded.
+                ok = loaded && runnable() && !req.job.settled && retain(world, req);
+            } catch (RuntimeException ex) {
+                ok = false;
             }
+            req.job.chunkFinished(ok);
+            // The next budget is the following server tick. Pumping here would start
+            // another full batch in the same tick the previous batch completed.
         };
         if (Bukkit.isPrimaryThread()) {
+            // Retain inside Paper's load callback, before it drops its own ticket.
             work.run();
             return;
         }
-        // Chunk callbacks and orTimeout can complete off the server thread.
-        // Job state and tickets are only touched on the main thread.
         try {
-            plugin.getServer().getScheduler().runTask(plugin, work);
+            plugin.getServer().getGlobalRegionScheduler().execute(plugin, work);
         } catch (RuntimeException ex) {
             inFlight = Math.max(0, inFlight - 1);
         }
@@ -310,6 +509,21 @@ public class VillageRecheckTask extends BukkitRunnable {
     }
 
     /**
+     * Drops tickets the next phase does not need so villager AI does not keep ticking
+     * the whole POI neighborhood while a name is generated or a commit is in flight.
+     */
+    private void releaseExcept(VillageJob job, Set<Long> keep) {
+        Set<Long> retained = new HashSet<>(job.held);
+        retained.retainAll(keep);
+        Set<Long> drop = new HashSet<>(job.held);
+        drop.removeAll(keep);
+        job.held.clear();
+        job.held.addAll(drop);
+        release(job);
+        job.held.addAll(retained);
+    }
+
+    /**
      * Queues columns this job does not already hold.
      *
      * @return false when the village would exceed {@link #MAX_CHUNKS_PER_VILLAGE}
@@ -338,28 +552,26 @@ public class VillageRecheckTask extends BukkitRunnable {
         return true;
     }
 
-    private void jobFinished() {
-        jobsLeft--;
-        if (jobsLeft <= 0) {
-            logSummary();
-            recheckRunning = false;
-            jobsLeft = 0;
+    private void finishRun() {
+        if (runClosed) {
+            return;
         }
-    }
-
-    private void logSummary() {
-        logger.info(LogCategory.GENERAL, "Village recheck completed: " + totals.bellsFound + " bells found, " +
-            totals.bellsMerged + " processed, " + totals.villagesRecalculated + " boundaries recalculated, " +
-            totals.villagesNamed + " villages named");
-    }
-
-    private Village loadFresh(UUID id) {
-        try {
-            return storageManager.loadVillage(id).join().orElse(null);
-        } catch (Exception ex) {
-            logger.warning(LogCategory.GENERAL, "Could not reload village " + id + " for recheck: " + ex.getMessage(), ex);
-            return null;
+        runClosed = true;
+        stopTicker();
+        if (activeJob != null && !activeJob.settled) {
+            activeJob.settle();
         }
+        activeJob = null;
+        loadQueue.clear();
+        pendingJobs.clear();
+        long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - runStartedNanos);
+        long dbMs = TimeUnit.NANOSECONDS.toMillis(dbNanos.get());
+        logger.info(LogCategory.GENERAL, "Village recheck finished in " + elapsedMs + " ms (db " + dbMs
+            + " ms): " + totals.bellsFound + " bells, " + totals.bellsMerged + " merged, "
+            + totals.villagesRecalculated + " boundaries recalculated, " + totals.villagesNamed
+            + " named, " + totals.skippedUnloaded + " skipped (bell chunk not loaded), "
+            + totals.chunksLoaded + " chunks loaded");
+        recheckRunning = false;
     }
 
     private static Set<Long> namingChunks(Village village) {
@@ -415,6 +627,16 @@ public class VillageRecheckTask extends BukkitRunnable {
         TOO_BIG
     }
 
+    private static final class BellWork {
+        private final Block block;
+        private final UUID existingUuid;
+
+        private BellWork(Block block, UUID existingUuid) {
+            this.block = block;
+            this.existingUuid = existingUuid;
+        }
+    }
+
     private static final class ChunkRequest {
         private final String worldName;
         private final int x;
@@ -434,6 +656,8 @@ public class VillageRecheckTask extends BukkitRunnable {
         private int bellsMerged;
         private int villagesRecalculated;
         private int villagesNamed;
+        private int skippedUnloaded;
+        private int chunksLoaded;
     }
 
     private final class VillageJob {
@@ -456,14 +680,15 @@ public class VillageRecheckTask extends BukkitRunnable {
 
         private void start() {
             World world = Bukkit.getWorld(worldName);
-            if (world == null) {
-                abort();
+            if (world == null || !world.isChunkLoaded(chunkIndex(bellX, 0), chunkIndex(bellZ, 0))) {
+                totals.skippedUnloaded++;
+                settle();
                 return;
             }
             Set<Long> bell = Set.of(VillageBoundaryCalculator.packChunkKey(
                 chunkIndex(bellX, 0), chunkIndex(bellZ, 0)));
             if (!requestChunks(world, bell, this)) {
-                abort();
+                settle();
             }
         }
 
@@ -475,31 +700,31 @@ public class VillageRecheckTask extends BukkitRunnable {
             if (outstanding > 0 || settled) {
                 return;
             }
-            // Always defer, even on the main thread. Continuing the flood fill
-            // inline would nest a stage inside the loader and can overflow the stack.
+            // Always the next tick. Continuing the flood fill inline would nest a stage
+            // inside the loader and can overflow the stack.
             if (!runnable()) {
-                abort();
+                done();
                 return;
             }
             try {
-                plugin.getServer().getScheduler().runTask(plugin, () -> {
-                    if (settled) {
+                plugin.getServer().getGlobalRegionScheduler().run(plugin, task -> {
+                    if (settled || runClosed) {
                         return;
                     }
                     if (failed || !runnable()) {
-                        abort();
+                        done();
                     } else {
                         continuePhase();
                     }
                 });
-            } catch (Exception ex) {
-                abort();
+            } catch (RuntimeException ex) {
+                done();
             }
         }
 
         private void continuePhase() {
             if (settled || !runnable()) {
-                abort();
+                done();
                 return;
             }
             try {
@@ -507,89 +732,142 @@ public class VillageRecheckTask extends BukkitRunnable {
                     phase = Phase.SCAN;
                 }
                 if (phase == Phase.SCAN) {
-                    if (!scan()) {
-                        return;
-                    }
-                    phase = Phase.NAME;
+                    beginScan();
+                    return;
                 }
                 if (phase == Phase.NAME) {
-                    if (!name()) {
-                        return;
-                    }
-                    finish();
+                    beginName();
                 }
             } catch (RuntimeException ex) {
                 logger.warning(LogCategory.GENERAL, "Village recheck failed for " + id + ": " + ex.getMessage(), ex);
-                abort();
+                done();
             }
         }
 
         /**
-         * @return true when the boundary has been saved and naming can start
+         * Reloads the village, then flood-fills only chunks that are already ticketed.
+         * The reload future is not joined. A failed POI lookup skips the save.
          */
-        private boolean scan() {
-            Village fresh = loadFresh(id);
-            World world = fresh != null ? fresh.getWorld() : null;
-            if (fresh == null || world == null || !fresh.hasBoundary() || fresh.getBellLocation() == null) {
-                abort();
-                return false;
-            }
-            LoadedBoundaryScan scan = villageManager.scanBoundaryWithoutLoading(fresh);
-            if (!scan.complete()) {
-                if (scan.missingChunks().isEmpty()) {
-                    logger.warning(LogCategory.GENERAL, "Skipping boundary recheck for village " + id
-                        + "; boundary calculation did not finish, so the saved boundary was left unchanged");
-                    abort();
-                    return false;
+        private void beginScan() {
+            trackDb(storageManager.loadVillage(id)).whenComplete((opt, error) -> onGlobal(() -> {
+                if (settled || runClosed) {
+                    return;
                 }
-                Await await = awaitChunks(world, scan.missingChunks());
-                if (await == Await.WAITING) {
-                    return false;
+                try {
+                    if (error != null || opt == null || opt.isEmpty()) {
+                        if (error != null) {
+                            logger.warning(LogCategory.GENERAL, "Could not reload village " + id
+                                + " for recheck: " + error.getMessage(), error);
+                        }
+                        done();
+                        return;
+                    }
+                    Village fresh = opt.get();
+                    World world = fresh.getWorld();
+                    if (world == null || !fresh.hasBoundary() || fresh.getBellLocation() == null) {
+                        done();
+                        return;
+                    }
+                    LoadedBoundaryScan scan = villageManager.scanBoundaryWithoutLoading(fresh);
+                    if (!scan.complete()) {
+                        if (scan.missingChunks().isEmpty()) {
+                            logger.warning(LogCategory.GENERAL, "Skipping boundary recheck for village " + id
+                                + "; boundary calculation did not finish, so the saved boundary was left unchanged");
+                            done();
+                            return;
+                        }
+                        Await await = awaitChunks(world, scan.missingChunks());
+                        if (await == Await.WAITING) {
+                            return;
+                        }
+                        if (!settled) {
+                            logger.warning(LogCategory.GENERAL, "Skipping boundary recheck for village " + id
+                                + "; its POI area is not loaded and could not be staged asynchronously");
+                            done();
+                        }
+                        return;
+                    }
+                    // Submit the write and keep going. Waiting here used to pin the server
+                    // thread for the whole MySQL commit, and the chunk tickets stayed held.
+                    trackDb(villageManager.commitRecalculatedBoundary(fresh, scan.boundary()))
+                        .whenComplete((value, saveError) -> {
+                            if (saveError != null) {
+                                logger.warning(LogCategory.GENERAL, "Could not save boundary for village " + id
+                                    + ": " + saveError.getMessage(), saveError);
+                            }
+                        });
+                    totals.villagesRecalculated++;
+                    releaseExcept(this, namingChunks(fresh));
+                    phase = Phase.NAME;
+                    continueName(fresh);
+                } catch (RuntimeException ex) {
+                    logger.warning(LogCategory.GENERAL, "Village recheck failed for " + id + ": " + ex.getMessage(), ex);
+                    done();
                 }
-                if (!settled) {
-                    logger.warning(LogCategory.GENERAL, "Skipping boundary recheck for village " + id
-                        + "; its POI area is not loaded and could not be staged asynchronously");
-                    abort();
-                }
-                return false;
-            }
-            villageManager.commitRecalculatedBoundary(fresh, scan.boundary());
-            totals.villagesRecalculated++;
-            return true;
+            }));
         }
 
         /**
-         * @return true when naming is done
+         * Names from a village object loaded after any chunk wait, so a rename made
+         * while columns were loading is not overwritten.
          */
-        private boolean name() {
+        private void beginName() {
             if (nameGenerator == null) {
-                return true;
+                done();
+                return;
             }
-            Village fresh = loadFresh(id);
-            World world = fresh != null ? fresh.getWorld() : null;
-            if (fresh == null || world == null) {
-                abort();
-                return false;
+            trackDb(storageManager.loadVillage(id)).whenComplete((opt, error) -> onGlobal(() -> {
+                if (settled || runClosed) {
+                    return;
+                }
+                try {
+                    if (error != null || opt == null || opt.isEmpty()) {
+                        done();
+                        return;
+                    }
+                    continueName(opt.get());
+                } catch (RuntimeException ex) {
+                    logger.warning(LogCategory.GENERAL, "Village recheck failed for " + id + ": " + ex.getMessage(), ex);
+                    done();
+                }
+            }));
+        }
+
+        private void continueName(Village fresh) {
+            if (settled || runClosed) {
+                return;
             }
-            if (!needsGeneratedName(fresh)) {
-                return true;
+            if (nameGenerator == null || !needsGeneratedName(fresh)) {
+                done();
+                return;
+            }
+            World world = fresh.getWorld();
+            if (world == null) {
+                done();
+                return;
             }
             Await await = awaitChunks(world, namingChunks(fresh));
             if (await == Await.WAITING) {
-                return false;
+                return;
             }
             if (await == Await.TOO_BIG) {
                 logger.warning(LogCategory.GENERAL, "Skipping auto-name for village " + id
                     + "; the naming area is too large to load asynchronously");
-                return true;
+                done();
+                return;
             }
             String generatedName = nameGenerator.generateName(fresh, true);
             if (generatedName != null) {
-                villageManager.setVillageName(fresh, generatedName);
+                trackDb(villageManager.setVillageName(fresh, generatedName)).whenComplete((value, error) -> {
+                    if (error != null) {
+                        logger.warning(LogCategory.GENERAL, "Could not save name for village " + id
+                            + ": " + error.getMessage(), error);
+                    }
+                });
                 totals.villagesNamed++;
                 logger.debug(LogCategory.GENERAL, "Auto-named village " + id + " to: " + generatedName);
             }
-            return true;
+            done();
         }
 
         private Await awaitChunks(World world, Set<Long> keys) {
@@ -601,28 +879,26 @@ public class VillageRecheckTask extends BukkitRunnable {
             if (!requestChunks(world, needed, this)) {
                 return Await.TOO_BIG;
             }
-            // A fully resident batch finishes inside requestChunks and already
-            // scheduled the next phase. Waiting covers both that case and loads
-            // that are still in flight.
             return Await.WAITING;
         }
 
-        private void finish() {
+        /** Releases tickets and moves on. Safe to call more than once. */
+        private boolean settle() {
             if (settled) {
-                return;
+                return false;
             }
             settled = true;
             release(this);
-            jobFinished();
+            if (activeJob == this) {
+                activeJob = null;
+            }
+            return true;
         }
 
-        private void abort() {
-            if (settled) {
-                return;
+        private void done() {
+            if (settle() && !runClosed) {
+                startNextJob();
             }
-            settled = true;
-            release(this);
-            jobFinished();
         }
     }
 }

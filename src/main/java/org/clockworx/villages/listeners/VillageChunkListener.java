@@ -72,8 +72,10 @@ public class VillageChunkListener implements Listener {
      */
     @EventHandler(priority = EventPriority.NORMAL)
     public void onChunkLoad(ChunkLoadEvent event) {
+        // One line per chunk. The hourly recheck used to load tens of thousands of
+        // columns and this debug line filled the server log. It stays behind verbose.
         if (logger != null) {
-            logger.debug(LogCategory.GENERAL, "Chunk load event: " + event.getChunk().getX() + ", " + event.getChunk().getZ() + 
+            logger.verbose(LogCategory.GENERAL, "Chunk load event: " + event.getChunk().getX() + ", " + event.getChunk().getZ() +
                 " in world " + event.getWorld().getName());
         }
         

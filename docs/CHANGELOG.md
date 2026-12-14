@@ -5,6 +5,17 @@ All notable changes to the Villages plugin will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.3] - Recheck no longer stalls the server thread
+
+### Fixed
+- **Main-thread storage waits** - The hourly recheck called `CompletableFuture.join` from `VillageManager.saveVillage` and `VillageRecheckTask.loadFresh`. On a slow MySQL commit that is a multi-second stall. Storage futures are now continued with callbacks. Bukkit work hops back to Paper's global region scheduler and does not wait on the database.
+- **Chunk load spike** - The recheck loaded every saved village and held the columns with plugin tickets, which also made villager AI tick them. Villages whose bell chunk is not already loaded are skipped. Loads that do run are limited by `performance.recheck-chunks-per-tick` (default 8), one village at a time, and the tickets are released when that village's inspection finishes. A POI lookup error still skips the boundary save.
+- **Recheck overlap** - A new hour does not start a second recheck while the previous one is still running.
+- **Per-chunk log spam** - Chunk-load debug lines moved behind `debug.verbose`. Each recheck logs one summary with duration, bells, villages recalculated, villages skipped, chunks loaded, and database time.
+
+### Changed
+- Plugin version is 0.5.3
+
 ## [0.5.2] - Paper 26.3
 
 ### Fixed

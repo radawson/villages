@@ -134,6 +134,12 @@ performance:
   # Run storage operations asynchronously (recommended)
   async-storage: true
 
+  # Chunk loads the hourly recheck may start on one server tick.
+  # Villages whose bell chunk is not already loaded are skipped, and chunks
+  # the recheck does load are released when that village's inspection finishes.
+  # 8 keeps a slow disk from pinning the main thread. Minimum effective value is 1.
+  recheck-chunks-per-tick: 8
+
 # =============================================================================
 # Logging
 # =============================================================================

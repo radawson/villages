@@ -249,6 +249,8 @@ detection:
 - Set to `0` to disable periodic recheck (bells still detected on chunk load)
 - Lower intervals increase server load but catch changes faster
 - Higher intervals reduce load but may miss changes until chunks reload
+- `performance.recheck-chunks-per-tick` (default `8`) is how many chunk loads one tick of the recheck may start. Villages whose bell chunk is not already loaded are left until something loads that chunk. The recheck does not wait on the database on the server thread.
+- A finished recheck logs one summary line (duration, villages, chunks, database time). Per-chunk lines require `debug.verbose: true` as well as `debug.enabled: true`.
 
 ## Debug Configuration
 

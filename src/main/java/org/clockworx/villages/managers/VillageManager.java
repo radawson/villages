@@ -359,12 +359,15 @@ public class VillageManager {
 
     /**
      * Persists a boundary that was already calculated from loaded chunks.
-     * Does not query POIs or load chunks.
+     * Does not query POIs, load chunks, or wait for the database. The returned future
+     * completes on the storage executor; callers that need the Bukkit API afterwards
+     * must hop back to the global region thread themselves.
      *
      * @param village the freshly loaded village whose POIs were just populated
      * @param boundary the boundary to store
+     * @return the storage write, not yet joined
      */
-    public void commitRecalculatedBoundary(Village village, VillageBoundary boundary) {
+    public CompletableFuture<Void> commitRecalculatedBoundary(Village village, VillageBoundary boundary) {
         logger.debug(LogCategory.GENERAL, "commitRecalculatedBoundary called for village " + village.getId());
         village.setBoundary(boundary);
         if (boundary != null) {
@@ -373,31 +376,31 @@ public class VillageManager {
         } else {
             logger.warning(LogCategory.GENERAL, "Boundary calculation returned null for village " + village.getId());
         }
-        // Join so a reload later in this recheck sees the boundary. The write itself
-        // still runs on the storage executor; this only waits for that one save.
-        saveVillage(village);
         if (plugin.getBlueMapIntegration() != null && plugin.getBlueMapIntegration().isEnabled()) {
             plugin.getBlueMapIntegration().getMarkerManager().updateVillageMarkers(village);
         }
+        return storageManager.saveVillage(village);
     }
     
     /**
-     * Sets the name for a village.
-     * 
+     * Sets the name for a village and writes it without blocking the caller.
+     *
      * @param village The village to name
      * @param name The new name
+     * @return the storage write, not yet joined
      */
-    public void setVillageName(Village village, String name) {
+    public CompletableFuture<Void> setVillageName(Village village, String name) {
         logger.debug(LogCategory.GENERAL, "setVillageName called for village " + village.getId() + " with name: " + name);
         village.setName(name);
-        saveVillageAsync(village);
-        
+        CompletableFuture<Void> saved = storageManager.saveVillage(village);
+
         // Notify BlueMap integration (if enabled)
         if (plugin.getBlueMapIntegration() != null && plugin.getBlueMapIntegration().isEnabled()) {
             plugin.getBlueMapIntegration().getMarkerManager().updateVillageMarkers(village);
         }
-        
+
         logger.info(LogCategory.GENERAL, "Named village " + village.getId() + " to: " + name);
+        return saved;
     }
     
     /**
