@@ -366,6 +366,16 @@ public class ConfigManager {
     public boolean isAsyncStorage() {
         return config.getBoolean("performance.async-storage", true);
     }
+
+    /**
+     * How many chunk loads one recheck tick may start.
+     * Values below 1 are treated as 1 so a bad config cannot stall the queue.
+     *
+     * @return the per-tick chunk budget, at least 1
+     */
+    public int getRecheckChunksPerTick() {
+        return Math.max(1, config.getInt("performance.recheck-chunks-per-tick", 8));
+    }
     
     // ==================== Debug Configuration ====================
     

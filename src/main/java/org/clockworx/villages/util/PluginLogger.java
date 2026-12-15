@@ -570,9 +570,12 @@ public class PluginLogger {
      * @param message The message to log
      */
     public void verbose(LogCategory category, String message) {
-        if (configManager.isDebugEnabled() && configManager.isVerbose()) {
-            logger.info(formatVerbose(category, message));
+        // File output uses the same flags as the console. include-debug alone used to
+        // record every verbose line, which filled the log during a recheck.
+        if (!configManager.isDebugEnabled() || !configManager.isVerbose()) {
+            return;
         }
+        logger.info(formatVerbose(category, message));
         if (configManager.shouldIncludeDebugInFile()) {
             writeToFile("VERBOSE", category, message);
         }

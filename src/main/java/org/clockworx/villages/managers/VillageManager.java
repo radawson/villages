@@ -1,7 +1,9 @@
 package org.clockworx.villages.managers;
 
 import org.bukkit.Chunk;
+import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
+import org.bukkit.World;
 import org.bukkit.block.Block;
 import org.bukkit.block.BlockState;
 import org.bukkit.persistence.PersistentDataContainer;
@@ -137,6 +139,11 @@ public class VillageManager {
      * @return a future completing with the village associated with this bell
      */
     public CompletableFuture<Village> getOrCreateVillageAsync(Block bellBlock) {
+        // The chunk can unload while the storage lookup is in flight. Reading the block
+        // then would sync-load it, so a bell that is no longer resident is left alone.
+        if (!isBellResident(bellBlock)) {
+            return CompletableFuture.completedFuture(null);
+        }
         UUID existingUuid = getUuidFromPdc(bellBlock);
         String worldName = bellBlock.getWorld().getName();
         int x = bellBlock.getX();
@@ -154,13 +161,43 @@ public class VillageManager {
             .thenCompose(opt -> {
                 if (opt.isPresent()) {
                     Village v = opt.get();
-                    return runOnMain(() -> attachExistingVillage(bellBlock, v, false));
+                    return runOnMain(() -> isBellResident(bellBlock)
+                        ? attachExistingVillage(bellBlock, v, false)
+                        : null);
                 }
                 return storageManager.findVillageAt(worldName, x, y, z)
-                    .thenCompose(merge -> runOnMain(() -> merge.isPresent()
-                        ? attachExistingVillage(bellBlock, merge.get(), true)
-                        : createNewVillage(bellBlock, existingUuid)));
+                    .thenCompose(merge -> runOnMain(() -> {
+                        if (!isBellResident(bellBlock)) {
+                            return null;
+                        }
+                        return merge.isPresent()
+                            ? attachExistingVillage(bellBlock, merge.get(), true)
+                            : createNewVillage(bellBlock, existingUuid);
+                    }));
             });
+    }
+
+    /**
+     * True when {@code bellBlock} is still a bell in a chunk that is already loaded.
+     * {@code getType} is only called after that check, because it loads the chunk otherwise.
+     *
+     * @param bellBlock the block captured when the bell was found
+     * @return true when it is safe to read or write the block
+     */
+    public boolean isBellResident(Block bellBlock) {
+        if (bellBlock == null) {
+            return false;
+        }
+        World world = bellBlock.getWorld();
+        if (world == null) {
+            return false;
+        }
+        int chunkX = Math.floorDiv(bellBlock.getX(), 16);
+        int chunkZ = Math.floorDiv(bellBlock.getZ(), 16);
+        if (!world.isChunkLoaded(chunkX, chunkZ)) {
+            return false;
+        }
+        return bellBlock.getType() == Material.BELL;
     }
 
     /**
@@ -359,12 +396,16 @@ public class VillageManager {
 
     /**
      * Persists a boundary that was already calculated from loaded chunks.
-     * Does not query POIs or load chunks.
+     * Does not query POIs, load chunks, or wait for the database. Only the boundary and
+     * POIs are written; the current name and entrances are re-read when the write runs.
+     * The returned future completes on the storage executor. Callers that need the Bukkit
+     * API afterwards, including BlueMap, must hop back to the global region thread.
      *
      * @param village the freshly loaded village whose POIs were just populated
      * @param boundary the boundary to store
+     * @return the row that was written, not yet joined
      */
-    public void commitRecalculatedBoundary(Village village, VillageBoundary boundary) {
+    public CompletableFuture<Village> commitRecalculatedBoundary(Village village, VillageBoundary boundary) {
         logger.debug(LogCategory.GENERAL, "commitRecalculatedBoundary called for village " + village.getId());
         village.setBoundary(boundary);
         if (boundary != null) {
@@ -373,31 +414,28 @@ public class VillageManager {
         } else {
             logger.warning(LogCategory.GENERAL, "Boundary calculation returned null for village " + village.getId());
         }
-        // Join so a reload later in this recheck sees the boundary. The write itself
-        // still runs on the storage executor; this only waits for that one save.
-        saveVillage(village);
-        if (plugin.getBlueMapIntegration() != null && plugin.getBlueMapIntegration().isEnabled()) {
-            plugin.getBlueMapIntegration().getMarkerManager().updateVillageMarkers(village);
-        }
+        return storageManager.saveRecalculatedBoundary(village.getId(), boundary, village.getPois());
     }
     
     /**
-     * Sets the name for a village.
-     * 
+     * Sets the name for a village and writes it without blocking the caller.
+     *
      * @param village The village to name
      * @param name The new name
+     * @return the storage write, not yet joined
      */
-    public void setVillageName(Village village, String name) {
+    public CompletableFuture<Void> setVillageName(Village village, String name) {
         logger.debug(LogCategory.GENERAL, "setVillageName called for village " + village.getId() + " with name: " + name);
         village.setName(name);
-        saveVillageAsync(village);
-        
+        CompletableFuture<Void> saved = storageManager.saveVillage(village);
+
         // Notify BlueMap integration (if enabled)
         if (plugin.getBlueMapIntegration() != null && plugin.getBlueMapIntegration().isEnabled()) {
             plugin.getBlueMapIntegration().getMarkerManager().updateVillageMarkers(village);
         }
-        
+
         logger.info(LogCategory.GENERAL, "Named village " + village.getId() + " to: " + name);
+        return saved;
     }
     
     /**

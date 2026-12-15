@@ -75,6 +75,13 @@ public class Village {
     
     /** Timestamp when the village was last updated */
     private Instant updatedAt;
+
+    /**
+     * Guards the fields a recheck can write while a command still holds the YAML cache
+     * entry on the main thread. List copies and field updates share this lock so a
+     * snapshot cannot tear an {@code ArrayList} that is being replaced.
+     */
+    private final Object stateLock = new Object();
     
     /**
      * Creates a new Village with the specified properties.
@@ -153,10 +160,10 @@ public class Village {
     }
 
     /**
-     * Copy constructor producing an independent snapshot. The four collections are copied
-     * (their elements - VillagePoi/VillageEntrance/VillageHero/UUID - are immutable value
-     * objects); the boundary is replaced wholesale on update and never mutated in place, so
-     * sharing the reference is safe.
+     * Copy constructor producing an independent snapshot. Caller must hold {@code other}'s
+     * {@link #stateLock}. The four collections are copied (their elements are immutable
+     * value objects). The boundary is replaced wholesale and never mutated in place, so
+     * sharing that reference is safe.
      */
     private Village(Village other) {
         this.id = other.id;
@@ -183,7 +190,9 @@ public class Village {
      * @return a copy of this village
      */
     public Village snapshot() {
-        return new Village(this);
+        synchronized (stateLock) {
+            return new Village(this);
+        }
     }
 
     // ==================== Getters ====================
@@ -221,7 +230,9 @@ public class Village {
      * @return The village name, or null if not named
      */
     public String getName() {
-        return name;
+        synchronized (stateLock) {
+            return name;
+        }
     }
     
     /**
@@ -231,8 +242,10 @@ public class Village {
      * @return A display-friendly name for the village
      */
     public String getDisplayName() {
-        if (name != null && !name.isEmpty()) {
-            return name;
+        synchronized (stateLock) {
+            if (name != null && !name.isEmpty()) {
+                return name;
+            }
         }
         // Return first 8 characters of UUID as fallback
         return id.toString().substring(0, 8);
@@ -244,7 +257,102 @@ public class Village {
      * @return true if the village has a name
      */
     public boolean hasName() {
-        return name != null && !name.isEmpty();
+        synchronized (stateLock) {
+            return name != null && !name.isEmpty();
+        }
+    }
+
+    /**
+     * True when auto-naming may replace the stored name.
+     * A missing name, or a name that is still the village UUID, has not been chosen by a player.
+     *
+     * @return true when a generated name is still allowed
+     */
+    public boolean needsGeneratedName() {
+        synchronized (stateLock) {
+            return !hasName() || id.toString().equals(name);
+        }
+    }
+
+    /**
+     * Stores a generated name only while this village still {@link #needsGeneratedName() needs one}.
+     * The check and the write share the state lock, so a player rename cannot land between them.
+     *
+     * @param generatedName the name computed from the terrain
+     * @return true when the name was stored
+     */
+    public boolean setGeneratedNameIfUnset(String generatedName) {
+        synchronized (stateLock) {
+            if (generatedName == null || !needsGeneratedName()) {
+                return false;
+            }
+            String trimmed = generatedName.trim();
+            if (trimmed.isEmpty()) {
+                return false;
+            }
+            this.name = trimmed;
+            touch();
+            return true;
+        }
+    }
+
+    /**
+     * Replaces the boundary and POI list together. Callers that share this instance,
+     * including the YAML cache, see both fields change as one update.
+     *
+     * @param boundary the boundary calculated from loaded chunks
+     * @param pois the POIs that produced that boundary
+     */
+    public void applyRecalculatedBoundary(VillageBoundary boundary, List<VillagePoi> pois) {
+        synchronized (stateLock) {
+            this.boundary = boundary;
+            this.pois.clear();
+            if (pois != null) {
+                this.pois.addAll(pois);
+            }
+            touch();
+        }
+    }
+
+    /**
+     * Undoes {@link #applyRecalculatedBoundary} when the disk write failed and nobody has
+     * replaced those fields since. A newer boundary or POI list is left alone.
+     *
+     * @param appliedBoundary the boundary this recheck installed
+     * @param appliedPois the POIs this recheck installed
+     * @param previousBoundary the boundary to restore
+     * @param previousPois the POIs to restore
+     */
+    public void revertBoundaryIfStill(VillageBoundary appliedBoundary, List<VillagePoi> appliedPois,
+                                      VillageBoundary previousBoundary, List<VillagePoi> previousPois) {
+        synchronized (stateLock) {
+            if (this.boundary != appliedBoundary || !this.pois.equals(appliedPois == null ? List.of() : appliedPois)) {
+                return;
+            }
+            this.boundary = previousBoundary;
+            this.pois.clear();
+            if (previousPois != null) {
+                this.pois.addAll(previousPois);
+            }
+            touch();
+        }
+    }
+
+    /**
+     * Undoes a generated name when the disk write failed and the name is still the one
+     * this recheck stored. A player rename is left alone.
+     *
+     * @param appliedName the name this recheck stored
+     * @param previousName the name to restore, which may be null
+     */
+    public void revertGeneratedNameIfStill(String appliedName, String previousName) {
+        synchronized (stateLock) {
+            if (appliedName == null || !appliedName.equals(this.name)) {
+                return;
+            }
+            this.name = previousName;
+            touch();
+        }
     }
     
     /**
@@ -293,7 +401,9 @@ public class Village {
      * @return The village boundary, or null if not calculated
      */
     public VillageBoundary getBoundary() {
-        return boundary;
+        synchronized (stateLock) {
+            return boundary;
+        }
     }
     
     /**
@@ -302,7 +412,9 @@ public class Village {
      * @return true if boundary has been calculated
      */
     public boolean hasBoundary() {
-        return boundary != null;
+        synchronized (stateLock) {
+            return boundary != null;
+        }
     }
     
     /**
@@ -311,7 +423,9 @@ public class Village {
      * @return Unmodifiable list of POIs
      */
     public List<VillagePoi> getPois() {
-        return List.copyOf(pois);
+        synchronized (stateLock) {
+            return List.copyOf(pois);
+        }
     }
     
     /**
@@ -320,7 +434,9 @@ public class Village {
      * @return Unmodifiable list of entrances
      */
     public List<VillageEntrance> getEntrances() {
-        return List.copyOf(entrances);
+        synchronized (stateLock) {
+            return List.copyOf(entrances);
+        }
     }
     
     /**
@@ -329,7 +445,9 @@ public class Village {
      * @return The region ID, or null if not registered
      */
     public String getRegionId() {
-        return regionId;
+        synchronized (stateLock) {
+            return regionId;
+        }
     }
     
     /**
@@ -338,7 +456,9 @@ public class Village {
      * @return true if a region is registered
      */
     public boolean hasRegion() {
-        return regionId != null && !regionId.isEmpty();
+        synchronized (stateLock) {
+            return regionId != null && !regionId.isEmpty();
+        }
     }
     
     /**
@@ -347,7 +467,9 @@ public class Village {
      * @return The mayor's UUID, or null if no mayor is set
      */
     public UUID getMayorId() {
-        return mayorId;
+        synchronized (stateLock) {
+            return mayorId;
+        }
     }
     
     /**
@@ -356,7 +478,9 @@ public class Village {
      * @return true if a mayor is set
      */
     public boolean hasMayor() {
-        return mayorId != null;
+        synchronized (stateLock) {
+            return mayorId != null;
+        }
     }
     
     /**
@@ -365,7 +489,9 @@ public class Village {
      * @return Unmodifiable list of council member UUIDs
      */
     public List<UUID> getCouncilMembers() {
-        return List.copyOf(councilMembers);
+        synchronized (stateLock) {
+            return List.copyOf(councilMembers);
+        }
     }
     
     /**
@@ -374,7 +500,9 @@ public class Village {
      * @return Unmodifiable list of heroes
      */
     public List<VillageHero> getHeroes() {
-        return List.copyOf(heroes);
+        synchronized (stateLock) {
+            return List.copyOf(heroes);
+        }
     }
     
     /**
@@ -392,7 +520,9 @@ public class Village {
      * @return Last update timestamp
      */
     public Instant getUpdatedAt() {
-        return updatedAt;
+        synchronized (stateLock) {
+            return updatedAt;
+        }
     }
     
     // ==================== Setters ====================
@@ -403,8 +533,10 @@ public class Village {
      * @param name The name to set, or null to clear
      */
     public void setName(String name) {
-        this.name = (name != null && !name.trim().isEmpty()) ? name.trim() : null;
-        touch();
+        synchronized (stateLock) {
+            this.name = (name != null && !name.trim().isEmpty()) ? name.trim() : null;
+            touch();
+        }
     }
     
     /**
@@ -413,8 +545,10 @@ public class Village {
      * @param boundary The boundary to set
      */
     public void setBoundary(VillageBoundary boundary) {
-        this.boundary = boundary;
-        touch();
+        synchronized (stateLock) {
+            this.boundary = boundary;
+            touch();
+        }
     }
     
     /**
@@ -423,8 +557,10 @@ public class Village {
      * @param regionId The region ID to set, or null to clear
      */
     public void setRegionId(String regionId) {
-        this.regionId = regionId;
-        touch();
+        synchronized (stateLock) {
+            this.regionId = regionId;
+            touch();
+        }
     }
     
     /**
@@ -433,8 +569,10 @@ public class Village {
      * @param mayorId The mayor's UUID, or null to clear
      */
     public void setMayorId(UUID mayorId) {
-        this.mayorId = mayorId;
-        touch();
+        synchronized (stateLock) {
+            this.mayorId = mayorId;
+            touch();
+        }
     }
     
     // ==================== Council Management ====================
@@ -446,12 +584,14 @@ public class Village {
      * @return true if added, false if already a council member
      */
     public boolean addCouncilMember(UUID playerId) {
-        if (playerId != null && !councilMembers.contains(playerId)) {
-            councilMembers.add(playerId);
-            touch();
-            return true;
+        synchronized (stateLock) {
+            if (playerId != null && !councilMembers.contains(playerId)) {
+                councilMembers.add(playerId);
+                touch();
+                return true;
+            }
+            return false;
         }
-        return false;
     }
     
     /**
@@ -461,11 +601,13 @@ public class Village {
      * @return true if removed, false if not a council member
      */
     public boolean removeCouncilMember(UUID playerId) {
-        boolean removed = councilMembers.remove(playerId);
-        if (removed) {
-            touch();
+        synchronized (stateLock) {
+            boolean removed = councilMembers.remove(playerId);
+            if (removed) {
+                touch();
+            }
+            return removed;
         }
-        return removed;
     }
     
     /**
@@ -475,16 +617,20 @@ public class Village {
      * @return true if the player is a council member
      */
     public boolean isCouncilMember(UUID playerId) {
-        return playerId != null && councilMembers.contains(playerId);
+        synchronized (stateLock) {
+            return playerId != null && councilMembers.contains(playerId);
+        }
     }
     
     /**
      * Clears all council members.
      */
     public void clearCouncil() {
-        if (!councilMembers.isEmpty()) {
-            councilMembers.clear();
-            touch();
+        synchronized (stateLock) {
+            if (!councilMembers.isEmpty()) {
+                councilMembers.clear();
+                touch();
+            }
         }
     }
     
@@ -494,11 +640,13 @@ public class Village {
      * @param members The council member UUIDs
      */
     public void setCouncilMembers(List<UUID> members) {
-        councilMembers.clear();
-        if (members != null) {
-            councilMembers.addAll(members);
+        synchronized (stateLock) {
+            councilMembers.clear();
+            if (members != null) {
+                councilMembers.addAll(members);
+            }
+            touch();
         }
-        touch();
     }
     
     /**
@@ -508,8 +656,12 @@ public class Village {
      * @return true if the player is mayor or council member
      */
     public boolean isLeader(UUID playerId) {
-        if (playerId == null) return false;
-        return playerId.equals(mayorId) || councilMembers.contains(playerId);
+        synchronized (stateLock) {
+            if (playerId == null) {
+                return false;
+            }
+            return playerId.equals(mayorId) || councilMembers.contains(playerId);
+        }
     }
     
     // ==================== Hero Management ====================
@@ -522,22 +674,21 @@ public class Village {
      * @param raidLevel The raid level defended (1-5)
      */
     public void recordHeroDefense(UUID playerId, int raidLevel) {
-        if (playerId == null) return;
-        
-        // Check if player is already a hero
-        for (int i = 0; i < heroes.size(); i++) {
-            VillageHero existing = heroes.get(i);
-            if (existing.playerId().equals(playerId)) {
-                // Update existing hero
-                heroes.set(i, existing.withAdditionalDefense(raidLevel));
-                touch();
-                return;
-            }
+        if (playerId == null) {
+            return;
         }
-        
-        // New hero
-        heroes.add(VillageHero.firstDefense(playerId, raidLevel));
-        touch();
+        synchronized (stateLock) {
+            for (int i = 0; i < heroes.size(); i++) {
+                VillageHero existing = heroes.get(i);
+                if (existing.playerId().equals(playerId)) {
+                    heroes.set(i, existing.withAdditionalDefense(raidLevel));
+                    touch();
+                    return;
+                }
+            }
+            heroes.add(VillageHero.firstDefense(playerId, raidLevel));
+            touch();
+        }
     }
     
     /**
@@ -546,9 +697,11 @@ public class Village {
      * @param hero The hero record to add
      */
     public void addHero(VillageHero hero) {
-        if (hero != null && !heroes.contains(hero)) {
-            heroes.add(hero);
-            touch();
+        synchronized (stateLock) {
+            if (hero != null && !heroes.contains(hero)) {
+                heroes.add(hero);
+                touch();
+            }
         }
     }
     
@@ -559,11 +712,13 @@ public class Village {
      * @return true if the hero was removed
      */
     public boolean removeHero(UUID playerId) {
-        boolean removed = heroes.removeIf(h -> h.playerId().equals(playerId));
-        if (removed) {
-            touch();
+        synchronized (stateLock) {
+            boolean removed = heroes.removeIf(h -> h.playerId().equals(playerId));
+            if (removed) {
+                touch();
+            }
+            return removed;
         }
-        return removed;
     }
     
     /**
@@ -573,10 +728,12 @@ public class Village {
      * @return The hero record, or null if not found
      */
     public VillageHero getHero(UUID playerId) {
-        return heroes.stream()
-            .filter(h -> h.playerId().equals(playerId))
-            .findFirst()
-            .orElse(null);
+        synchronized (stateLock) {
+            return heroes.stream()
+                .filter(h -> h.playerId().equals(playerId))
+                .findFirst()
+                .orElse(null);
+        }
     }
     
     /**
@@ -586,16 +743,20 @@ public class Village {
      * @return true if the player has defended this village
      */
     public boolean isHero(UUID playerId) {
-        return playerId != null && heroes.stream().anyMatch(h -> h.playerId().equals(playerId));
+        synchronized (stateLock) {
+            return playerId != null && heroes.stream().anyMatch(h -> h.playerId().equals(playerId));
+        }
     }
     
     /**
      * Clears all hero records.
      */
     public void clearHeroes() {
-        if (!heroes.isEmpty()) {
-            heroes.clear();
-            touch();
+        synchronized (stateLock) {
+            if (!heroes.isEmpty()) {
+                heroes.clear();
+                touch();
+            }
         }
     }
     
@@ -605,11 +766,13 @@ public class Village {
      * @param newHeroes The hero records
      */
     public void setHeroes(List<VillageHero> newHeroes) {
-        heroes.clear();
-        if (newHeroes != null) {
-            heroes.addAll(newHeroes);
+        synchronized (stateLock) {
+            heroes.clear();
+            if (newHeroes != null) {
+                heroes.addAll(newHeroes);
+            }
+            touch();
         }
-        touch();
     }
     
     /**
@@ -619,10 +782,12 @@ public class Village {
      * @return List of heroes sorted by defense count (descending)
      */
     public List<VillageHero> getTopHeroes(int limit) {
-        return heroes.stream()
-            .sorted((a, b) -> Integer.compare(b.defenseCount(), a.defenseCount()))
-            .limit(limit)
-            .toList();
+        synchronized (stateLock) {
+            return heroes.stream()
+                .sorted((a, b) -> Integer.compare(b.defenseCount(), a.defenseCount()))
+                .limit(limit)
+                .toList();
+        }
     }
     
     // ==================== POI Management ====================
@@ -633,9 +798,11 @@ public class Village {
      * @param poi The POI to add
      */
     public void addPoi(VillagePoi poi) {
-        if (poi != null && !pois.contains(poi)) {
-            pois.add(poi);
-            touch();
+        synchronized (stateLock) {
+            if (poi != null && !pois.contains(poi)) {
+                pois.add(poi);
+                touch();
+            }
         }
     }
     
@@ -646,20 +813,24 @@ public class Village {
      * @return true if the POI was removed
      */
     public boolean removePoi(VillagePoi poi) {
-        boolean removed = pois.remove(poi);
-        if (removed) {
-            touch();
+        synchronized (stateLock) {
+            boolean removed = pois.remove(poi);
+            if (removed) {
+                touch();
+            }
+            return removed;
         }
-        return removed;
     }
     
     /**
      * Clears all POIs from this village.
      */
     public void clearPois() {
-        if (!pois.isEmpty()) {
-            pois.clear();
-            touch();
+        synchronized (stateLock) {
+            if (!pois.isEmpty()) {
+                pois.clear();
+                touch();
+            }
         }
     }
     
@@ -669,11 +840,13 @@ public class Village {
      * @param newPois The POIs to set
      */
     public void setPois(List<VillagePoi> newPois) {
-        pois.clear();
-        if (newPois != null) {
-            pois.addAll(newPois);
+        synchronized (stateLock) {
+            pois.clear();
+            if (newPois != null) {
+                pois.addAll(newPois);
+            }
+            touch();
         }
-        touch();
     }
     
     // ==================== Entrance Management ====================
@@ -684,9 +857,11 @@ public class Village {
      * @param entrance The entrance to add
      */
     public void addEntrance(VillageEntrance entrance) {
-        if (entrance != null && !entrances.contains(entrance)) {
-            entrances.add(entrance);
-            touch();
+        synchronized (stateLock) {
+            if (entrance != null && !entrances.contains(entrance)) {
+                entrances.add(entrance);
+                touch();
+            }
         }
     }
     
@@ -697,20 +872,24 @@ public class Village {
      * @return true if the entrance was removed
      */
     public boolean removeEntrance(VillageEntrance entrance) {
-        boolean removed = entrances.remove(entrance);
-        if (removed) {
-            touch();
+        synchronized (stateLock) {
+            boolean removed = entrances.remove(entrance);
+            if (removed) {
+                touch();
+            }
+            return removed;
         }
-        return removed;
     }
     
     /**
      * Clears all entrances from this village.
      */
     public void clearEntrances() {
-        if (!entrances.isEmpty()) {
-            entrances.clear();
-            touch();
+        synchronized (stateLock) {
+            if (!entrances.isEmpty()) {
+                entrances.clear();
+                touch();
+            }
         }
     }
     
@@ -720,11 +899,13 @@ public class Village {
      * @param newEntrances The entrances to set
      */
     public void setEntrances(List<VillageEntrance> newEntrances) {
-        entrances.clear();
-        if (newEntrances != null) {
-            entrances.addAll(newEntrances);
+        synchronized (stateLock) {
+            entrances.clear();
+            if (newEntrances != null) {
+                entrances.addAll(newEntrances);
+            }
+            touch();
         }
-        touch();
     }
     
     /**
@@ -733,9 +914,11 @@ public class Village {
      * @return List of auto-detected entrances
      */
     public List<VillageEntrance> getAutoDetectedEntrances() {
-        return entrances.stream()
+        synchronized (stateLock) {
+            return entrances.stream()
                 .filter(VillageEntrance::isAutoDetected)
                 .toList();
+        }
     }
     
     /**
@@ -744,9 +927,11 @@ public class Village {
      * @return List of manually marked entrances
      */
     public List<VillageEntrance> getManualEntrances() {
-        return entrances.stream()
+        synchronized (stateLock) {
+            return entrances.stream()
                 .filter(e -> !e.isAutoDetected())
                 .toList();
+        }
     }
     
     // ==================== Utility Methods ====================
@@ -755,7 +940,9 @@ public class Village {
      * Updates the updatedAt timestamp to the current time.
      */
     public void touch() {
-        this.updatedAt = Instant.now();
+        synchronized (stateLock) {
+            this.updatedAt = Instant.now();
+        }
     }
     
     /**
@@ -765,7 +952,9 @@ public class Village {
      * @param timestamp The timestamp to set
      */
     public void setUpdatedAt(Instant timestamp) {
-        this.updatedAt = timestamp != null ? timestamp : Instant.now();
+        synchronized (stateLock) {
+            this.updatedAt = timestamp != null ? timestamp : Instant.now();
+        }
     }
     
     /**
@@ -801,18 +990,20 @@ public class Village {
     
     @Override
     public String toString() {
-        return "Village{" +
-                "id=" + id +
-                ", worldName='" + worldName + '\'' +
-                ", name='" + name + '\'' +
-                ", bell=(" + bellX + ", " + bellY + ", " + bellZ + ")" +
-                ", hasBoundary=" + hasBoundary() +
-                ", pois=" + pois.size() +
-                ", entrances=" + entrances.size() +
-                ", regionId='" + regionId + '\'' +
-                ", mayorId=" + mayorId +
-                ", council=" + councilMembers.size() +
-                ", heroes=" + heroes.size() +
-                '}';
+        synchronized (stateLock) {
+            return "Village{" +
+                    "id=" + id +
+                    ", worldName='" + worldName + '\'' +
+                    ", name='" + name + '\'' +
+                    ", bell=(" + bellX + ", " + bellY + ", " + bellZ + ")" +
+                    ", hasBoundary=" + (boundary != null) +
+                    ", pois=" + pois.size() +
+                    ", entrances=" + entrances.size() +
+                    ", regionId='" + regionId + '\'' +
+                    ", mayorId=" + mayorId +
+                    ", council=" + councilMembers.size() +
+                    ", heroes=" + heroes.size() +
+                    '}';
+        }
     }
 }
