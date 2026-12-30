@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- **VillagesAPI** - Registers `org.clockworx.villages.api.VillagesAPI` with Bukkit's ServicesManager. `getVillageNameAt(world, x, y, z)` returns the name of the named village containing that block, using an in-memory cache refreshed about every 30 seconds. `getVillageNameAt(world, x, y, z, includeUnnamed)` can also return an unnamed village UUID. See [docs/API.md](API.md).
+- **VillagesAPI** - Registers `org.clockworx.villages.api.VillagesAPI` with Bukkit's ServicesManager. `getVillageAt(world, x, y, z)` returns the village UUID and name. `getVillageNameAt(world, x, y, z)` returns the name of the named village containing that block, using an in-memory cache refreshed about every 30 seconds. See [docs/API.md](API.md).
 
 ## [0.5.3] - Recheck no longer stalls the server thread
 

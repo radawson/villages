@@ -18,8 +18,8 @@ public interface VillagesAPI {
      * every named village.
      *
      * <p>Unnamed villages are ignored so callers do not treat a UUID fragment
-     * as an economy or region id. When village boundaries overlap, the first
-     * matching named village in cache order is returned.
+     * as an economy or region id. When named village boundaries overlap, the
+     * smaller village wins.
      *
      * @param worldName world name
      * @param x block X
@@ -45,9 +45,32 @@ public interface VillagesAPI {
      * @return village name or UUID, or {@code null} if none
      */
     default String getVillageNameAt(String worldName, int x, int y, int z, boolean includeUnnamed) {
-        if (!includeUnnamed) {
+        VillagePresence presence = getVillageAt(worldName, x, y, z);
+        if (presence == null) {
             return getVillageNameAt(worldName, x, y, z);
         }
-        return getVillageNameAt(worldName, x, y, z);
+        if (presence.hasName()) {
+            return presence.getName();
+        }
+        if (includeUnnamed && presence.getId() != null) {
+            return presence.getId().toString();
+        }
+        return null;
+    }
+
+    /**
+     * Returns the village UUID and name containing the given block.
+     *
+     * <p>Callers that ignore unnamed villages can use {@link VillagePresence#hasName()}.
+     * Callers that key economies off unnamed villages can use {@link VillagePresence#getId()}.
+     *
+     * @param worldName world name
+     * @param x block X
+     * @param y block Y
+     * @param z block Z
+     * @return village identity, or {@code null} when the block is outside every village
+     */
+    default VillagePresence getVillageAt(String worldName, int x, int y, int z) {
+        return null;
     }
 }

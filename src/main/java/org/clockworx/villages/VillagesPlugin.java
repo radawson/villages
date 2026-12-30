@@ -165,10 +165,16 @@ public class VillagesPlugin extends JavaPlugin {
         this.signManager = new SignManager(this);
 
         // Publish a thread-safe location API for plugins such as HyperConomy.
+        // Register only after the first cache load so early lookups do not see
+        // an empty village list and report every block as outside every village.
         this.villagesApi = new VillagesApiService(this);
-        this.villagesApi.start();
-        getServer().getServicesManager().register(VillagesAPI.class, villagesApi, this, ServicePriority.Normal);
-        pluginLogger.info("VillagesAPI registered for location lookups");
+        this.villagesApi.start(() -> getServer().getScheduler().runTask(this, () -> {
+            if (villagesApi == null || !isEnabled()) {
+                return;
+            }
+            getServer().getServicesManager().register(VillagesAPI.class, villagesApi, this, ServicePriority.Normal);
+            pluginLogger.info("VillagesAPI registered for location lookups");
+        }));
         
         // Initialize region manager
         this.regionManager = new RegionManager(this);

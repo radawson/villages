@@ -15,6 +15,14 @@ if (registration != null) {
 }
 ```
 
+## `getVillageAt`
+
+```java
+VillagePresence getVillageAt(String worldName, int x, int y, int z);
+```
+
+Returns the village UUID and name for the block. `getName()` is `null` when the village is unnamed or still named with its UUID. HyperConomy uses the name when present, and the UUID when `economy.location.unnamed-villages` is true.
+
 ## `getVillageNameAt`
 
 ```java
@@ -31,7 +39,9 @@ Returns the village name when the block is inside a named village boundary. Retu
 String getVillageNameAt(String worldName, int x, int y, int z, boolean includeUnnamed);
 ```
 
-When `includeUnnamed` is `true`, an unnamed village returns its UUID. Named villages still return their name, and a named village wins if it overlaps an unnamed one. HyperConomy passes `economy.location.unnamed-villages` as this flag.
+When `includeUnnamed` is `true`, an unnamed village returns its UUID. A stored name equal to the village UUID is treated as unnamed. Named villages still return their name, and a named village wins if it overlaps an unnamed one. When named boundaries overlap, the smaller village wins. HyperConomy passes `economy.location.unnamed-villages` as this flag.
+
+The service is registered after the first cache load finishes, so callers do not see an empty cache during startup.
 
 Lookups read an in-memory cache that Villages refreshes about every 30 seconds. Callers may invoke this on the server thread.
 
