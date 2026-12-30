@@ -2,7 +2,10 @@ package org.clockworx.villages;
 
 import dev.jorel.commandapi.CommandAPI;
 import dev.jorel.commandapi.CommandAPIPaperConfig;
+import org.bukkit.plugin.ServicePriority;
 import org.bukkit.plugin.java.JavaPlugin;
+import org.clockworx.villages.api.VillagesAPI;
+import org.clockworx.villages.api.VillagesApiService;
 import org.clockworx.villages.boundary.VillageBoundaryCalculator;
 import org.clockworx.villages.commands.VillageCommands;
 import org.clockworx.villages.config.ConfigManager;
@@ -85,6 +88,9 @@ public class VillagesPlugin extends JavaPlugin {
     
     // Integrations
     private BlueMapIntegration blueMapIntegration;
+
+    /** Public lookup API registered with Bukkit's ServicesManager. */
+    private VillagesApiService villagesApi;
     
     /**
      * Called when the plugin is loaded (before onEnable).
@@ -157,6 +163,18 @@ public class VillagesPlugin extends JavaPlugin {
         // Set name generator in village manager
         villageManager.setNameGenerator(nameGenerator);
         this.signManager = new SignManager(this);
+
+        // Publish a thread-safe location API for plugins such as HyperConomy.
+        // Register only after the first cache load so early lookups do not see
+        // an empty village list and report every block as outside every village.
+        this.villagesApi = new VillagesApiService(this);
+        this.villagesApi.start(() -> getServer().getScheduler().runTask(this, () -> {
+            if (villagesApi == null || !isEnabled()) {
+                return;
+            }
+            getServer().getServicesManager().register(VillagesAPI.class, villagesApi, this, ServicePriority.Normal);
+            pluginLogger.info("VillagesAPI registered for location lookups");
+        }));
         
         // Initialize region manager
         this.regionManager = new RegionManager(this);
@@ -243,6 +261,12 @@ public class VillagesPlugin extends JavaPlugin {
             pluginLogger.info("Disabling Villages plugin...");
         }
         
+        if (villagesApi != null) {
+            getServer().getServicesManager().unregister(VillagesAPI.class, villagesApi);
+            villagesApi.stop();
+            villagesApi = null;
+        }
+
         // Shutdown storage manager
         if (storageManager != null) {
             try {
@@ -352,6 +376,15 @@ public class VillagesPlugin extends JavaPlugin {
      */
     public VillageManager getVillageManager() {
         return villageManager;
+    }
+
+    /**
+     * Gets the public location API, or {@code null} before enable completes.
+     *
+     * @return the Villages API service
+     */
+    public VillagesAPI getVillagesAPI() {
+        return villagesApi;
     }
 
     /**
