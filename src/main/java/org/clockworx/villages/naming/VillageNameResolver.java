@@ -9,10 +9,12 @@ import org.clockworx.villages.util.LogCategory;
 import org.clockworx.villages.util.PluginLogger;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -45,6 +47,10 @@ public final class VillageNameResolver {
     private final PluginLogger logger;
     private final ConcurrentHashMap<UUID, CacheEntry> cache = new ConcurrentHashMap<>();
     private final AtomicReference<List<Village>> villageIndex = new AtomicReference<>(List.of());
+    private final AtomicLong indexGeneration = new AtomicLong();
+    private final AtomicLong mutationSeq = new AtomicLong();
+    private final Map<UUID, CatalogMutation> overlay = new LinkedHashMap<>();
+    private volatile boolean indexReady;
 
     private volatile ContainingRegionLookup lookup;
     private volatile boolean featureEnabled;
@@ -116,24 +122,178 @@ public final class VillageNameResolver {
     }
 
     /**
+     * Starts a catalog load. The returned generation must be passed to
+     * {@link #updateVillageIndex(List, long)} so a slower earlier load cannot
+     * replace a newer catalog.
+     *
+     * @return generation token for this load
+     */
+    public long beginIndexLoad() {
+        return indexGeneration.incrementAndGet();
+    }
+
+    /**
+     * Sequence captured when a catalog load starts. Mutations after this point
+     * are reapplied when the load finishes so a create cannot disappear.
+     *
+     * @return current mutation sequence
+     */
+    public long mutationSeq() {
+        return mutationSeq.get();
+    }
+
+    /**
      * Replaces the village catalog used to count siblings in a naming region.
      * Called after the VillagesAPI cache refresh and after village create/delete.
      *
      * @param villages current villages; snapshots are stored as given
      */
     public void updateVillageIndex(List<Village> villages) {
-        if (villages == null || villages.isEmpty()) {
-            villageIndex.set(List.of());
-        } else {
-            List<Village> copy = new ArrayList<>();
+        updateVillageIndex(villages, beginIndexLoad(), 0L);
+    }
+
+    /**
+     * Replaces the catalog when {@code generation} is still the newest load.
+     *
+     * @param villages current villages
+     * @param generation token from {@link #beginIndexLoad()}
+     * @return {@code true} when this load became the catalog
+     */
+    public synchronized boolean updateVillageIndex(List<Village> villages, long generation) {
+        return updateVillageIndex(villages, generation, 0L);
+    }
+
+    /**
+     * Replaces the catalog when {@code generation} is still the newest load.
+     * Overlay mutations newer than {@code startedAtSeq} are applied on top of
+     * the storage snapshot.
+     *
+     * @param villages current villages
+     * @param generation token from {@link #beginIndexLoad()}
+     * @param startedAtSeq {@link #mutationSeq()} captured when the load started
+     * @return {@code true} when this load became the catalog
+     */
+    public synchronized boolean updateVillageIndex(List<Village> villages, long generation, long startedAtSeq) {
+        if (generation != indexGeneration.get()) {
+            return false;
+        }
+        Map<UUID, Village> merged = new LinkedHashMap<>();
+        if (villages != null) {
             for (Village village : villages) {
-                if (village != null) {
-                    copy.add(village);
+                if (village != null && village.getId() != null) {
+                    merged.put(village.getId(), village);
                 }
             }
-            villageIndex.set(List.copyOf(copy));
         }
+        overlay.entrySet().removeIf(entry -> entry.getValue().seq <= startedAtSeq);
+        for (Map.Entry<UUID, CatalogMutation> pending : overlay.entrySet()) {
+            if (pending.getValue().village == null) {
+                merged.remove(pending.getKey());
+            } else {
+                merged.put(pending.getKey(), pending.getValue().village);
+            }
+        }
+        villageIndex.set(List.copyOf(merged.values()));
+        indexReady = true;
         cache.clear();
+        plugin.onVillageNameIndexUpdated();
+        return true;
+    }
+
+    /**
+     * Marks the catalog ready after a failed first load so sign placement is
+     * not blocked forever. Pending creates still apply.
+     */
+    public synchronized void markIndexReady() {
+        if (indexReady) {
+            return;
+        }
+        updateVillageIndex(villageIndex.get(), beginIndexLoad());
+    }
+
+    /**
+     * @return {@code true} after the first catalog load or a failed-load fallback
+     */
+    public boolean isIndexReady() {
+        return indexReady;
+    }
+
+    /**
+     * Inserts or replaces one village in the catalog immediately.
+     *
+     * <p>Village create uses this so a second village in the same region is
+     * visible before the next VillagesAPI refresh. If the first catalog load
+     * has not finished, the village is held and merged when that load lands.
+     *
+     * @param village live or snapshot village
+     */
+    public synchronized void upsertVillage(Village village) {
+        if (village == null || village.getId() == null) {
+            return;
+        }
+        Village snapshot = village.snapshot();
+        overlay.put(snapshot.getId(), new CatalogMutation(snapshot, mutationSeq.incrementAndGet()));
+        if (!indexReady) {
+            return;
+        }
+        Map<UUID, Village> merged = indexMap();
+        merged.put(snapshot.getId(), snapshot);
+        villageIndex.set(List.copyOf(merged.values()));
+        cache.clear();
+        plugin.onVillageNameIndexUpdated();
+    }
+
+    /**
+     * Drops one village from the catalog after a delete so remaining siblings
+     * can lose a direction word on the next lookup.
+     *
+     * @param villageId village UUID
+     */
+    public synchronized void removeVillage(UUID villageId) {
+        if (villageId == null) {
+            return;
+        }
+        overlay.put(villageId, new CatalogMutation(null, mutationSeq.incrementAndGet()));
+        if (!indexReady) {
+            return;
+        }
+        Map<UUID, Village> merged = indexMap();
+        merged.remove(villageId);
+        villageIndex.set(List.copyOf(merged.values()));
+        cache.remove(villageId);
+        cache.clear();
+        plugin.onVillageNameIndexUpdated();
+    }
+
+    /**
+     * One catalog change that must survive an in-flight storage load.
+     *
+     * @param village snapshot to keep, or {@code null} when the village was deleted
+     * @param seq mutation sequence assigned at upsert/remove time
+     */
+    private record CatalogMutation(Village village, long seq) {
+    }
+
+    /**
+     * @return a mutable copy of the current catalog keyed by village id
+     */
+    private Map<UUID, Village> indexMap() {
+        Map<UUID, Village> merged = new LinkedHashMap<>();
+        for (Village village : villageIndex.get()) {
+            if (village != null && village.getId() != null) {
+                merged.put(village.getId(), village);
+            }
+        }
+        return merged;
+    }
+
+    /**
+     * Villages currently used for sibling direction names.
+     *
+     * @return catalog snapshot
+     */
+    public List<Village> indexedVillages() {
+        return villageIndex.get();
     }
 
     /**

@@ -39,6 +39,15 @@ class RegionContainmentSelectorTest {
     }
 
     @Test
+    void smallerLongVolumeWinsWhenWorldGuardIntWouldSaturate() {
+        // Two districts larger than Integer.MAX_VALUE must still compare by true size.
+        RegionCandidate huge = region("kingdom", 0, 0, 3_000_000_000L);
+        RegionCandidate large = region("province", 0, 0, 2_200_000_000L);
+        RegionCandidate winner = RegionContainmentSelector.select(List.of(huge, large));
+        assertEquals("province", winner.id());
+    }
+
+    @Test
     void ignoresGlobalVillageAndZeroVolumeRegions() {
         assertFalse(RegionContainmentSelector.isNameableRegion("__global__", 0));
         assertFalse(RegionContainmentSelector.isNameableRegion("village_green_meadow", 100));
@@ -51,7 +60,7 @@ class RegionContainmentSelectorTest {
         assertNull(winner);
     }
 
-    private static RegionCandidate region(String id, int depth, int priority, int volume) {
+    private static RegionCandidate region(String id, int depth, int priority, long volume) {
         return new RegionCandidate(id, depth, priority, volume, 0, 0, 10, 10);
     }
 }

@@ -40,11 +40,11 @@ Minecraft north is `-Z` and east is `+X`. Direction assignment:
 
 Example: two villages, one north and one south of the `westeros` center, become `Westeros North Village` and `Westeros South Village`. The west village can still be renamed to `Westeros Docks` with `/village name`; that explicit name stays even if another village is added or removed.
 
-When a village is added to or removed from a region, every non-explicit name in that region is derived again on the next lookup.
+When a village is added to or removed from a region, every non-explicit name in that region is derived again. Bell signs, welcome signs, and BlueMap labels are rewritten when that derived name changes.
 
 ## Caching
 
-Resolved names are cached per village for `naming.worldguard.cache-ttl-seconds` (default 30). The cache key includes the bell and boundary center, so a moved village is resolved again. The village catalog used for direction names is refreshed with the VillagesAPI cache (about every 30 seconds) and after `/village name`. WorldGuard has no stable Bukkit event for `/rg redefine`, so the TTL is what picks up runtime region edits. Config reload drops the cache.
+Resolved names are cached per village for `naming.worldguard.cache-ttl-seconds` (default 30). The cache key includes the bell and boundary center, so a moved village is resolved again. The village catalog used for direction names is refreshed with the VillagesAPI cache (about every 30 seconds). Creates, deletes, and `/village name` also update that catalog immediately. Catalog loads are generation-checked so a slower earlier load cannot replace a newer list. `/village name` refreshes VillagesAPI only after the rename is saved. WorldGuard has no stable Bukkit event for `/rg redefine`, so the TTL is what picks up runtime region edits. Config reload drops the cache.
 
 Lookups query `RegionManager.getApplicableRegions` rather than WorldGuard's 1–2 second query cache, so a redefine is visible as soon as the Villages TTL expires.
 

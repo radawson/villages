@@ -12,7 +12,7 @@ package org.clockworx.villages.naming;
  * @param id region id, never {@code __global__}
  * @param parentDepth number of parents above this region; {@code 0} when it has none
  * @param priority WorldGuard priority; higher numbers win flag queries
- * @param volume block count of the region; smaller usually means a tighter district
+ * @param volume block count of the region as a {@code long}; smaller usually means a tighter district
  * @param minX minimum block X of the region
  * @param minZ minimum block Z of the region
  * @param maxX maximum block X of the region
@@ -22,7 +22,7 @@ public record RegionCandidate(
         String id,
         int parentDepth,
         int priority,
-        int volume,
+        long volume,
         int minX,
         int minZ,
         int maxX,

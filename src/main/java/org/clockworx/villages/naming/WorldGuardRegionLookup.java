@@ -5,6 +5,7 @@ import com.sk89q.worldedit.math.BlockVector3;
 import com.sk89q.worldguard.WorldGuard;
 import com.sk89q.worldguard.protection.ApplicableRegionSet;
 import com.sk89q.worldguard.protection.managers.RegionManager;
+import com.sk89q.worldguard.protection.regions.ProtectedPolygonalRegion;
 import com.sk89q.worldguard.protection.regions.ProtectedRegion;
 import com.sk89q.worldguard.protection.regions.RegionContainer;
 import org.bukkit.Bukkit;
@@ -94,12 +95,12 @@ public final class WorldGuardRegionLookup implements ContainingRegionLookup {
                 if (region == null) {
                     continue;
                 }
-                int volume = region.volume();
+                var min = region.getMinimumPoint();
+                var max = region.getMaximumPoint();
+                long volume = namingVolume(region, min.x(), min.y(), min.z(), max.x(), max.y(), max.z());
                 if (!RegionContainmentSelector.isNameableRegion(region.getId(), volume)) {
                     continue;
                 }
-                var min = region.getMinimumPoint();
-                var max = region.getMaximumPoint();
                 candidates.add(new RegionCandidate(
                         region.getId(),
                         parentDepth(region),
@@ -118,6 +119,25 @@ public final class WorldGuardRegionLookup implements ContainingRegionLookup {
             }
             return List.of();
         }
+    }
+
+    /**
+     * Volume used for the smallest-region tie-break.
+     *
+     * <p>Cuboid {@code volume()} saturates at {@link Integer#MAX_VALUE}. Polygons
+     * report {@code 0}. Both cases fall back to the axis-aligned box as a
+     * {@code long} so large districts stay comparable and polygonal districts
+     * are not dropped as empty templates.
+     *
+     * @param region WorldGuard region
+     * @return naming volume in blocks
+     */
+    static long namingVolume(ProtectedRegion region, int minX, int minY, int minZ, int maxX, int maxY, int maxZ) {
+        int reported = region.volume();
+        if (reported > 0 && reported < Integer.MAX_VALUE && !(region instanceof ProtectedPolygonalRegion)) {
+            return reported;
+        }
+        return RegionVolumes.cuboidVolume(minX, minY, minZ, maxX, maxY, maxZ);
     }
 
     /**

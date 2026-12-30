@@ -27,6 +27,13 @@ import org.clockworx.villages.tasks.VillageRecheckTask;
 import org.clockworx.villages.util.LogCategory;
 import org.clockworx.villages.util.PluginLogger;
 
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+
 /**
  * Main plugin class for the Villages plugin.
  * 
@@ -82,6 +89,10 @@ public class VillagesPlugin extends JavaPlugin {
     private TerrainFeatureDetector terrainFeatureDetector;
     private VillageNameGenerator nameGenerator;
     private VillageNameResolver villageNameResolver;
+    /** Last resolved display name written to signs, welcome signs, and BlueMap. */
+    private final Map<UUID, String> publishedVillageNames = new ConcurrentHashMap<>();
+    /** Sign placement and similar work waiting for the first village catalog load. */
+    private final List<Runnable> villageNameIndexWaiters = new CopyOnWriteArrayList<>();
     
     // Listeners
     private VillageChunkListener chunkListener;
@@ -163,11 +174,6 @@ public class VillagesPlugin extends JavaPlugin {
         pluginLogger.debug(LogCategory.GENERAL, "Village name generator ready");
         this.villageNameResolver = new VillageNameResolver(this);
         this.villageNameResolver.reload();
-        storageManager.loadAllVillages().thenAccept(villages -> {
-            if (villageNameResolver != null) {
-                villageNameResolver.updateVillageIndex(villages);
-            }
-        });
         
         // ===== Phase 4: Core Managers =====
         // Initialize VillageManager with storage and boundary calculator
@@ -286,6 +292,8 @@ public class VillagesPlugin extends JavaPlugin {
             villagesApi.stop();
             villagesApi = null;
         }
+        villageNameIndexWaiters.clear();
+        publishedVillageNames.clear();
 
         // Shutdown storage manager
         if (storageManager != null) {
@@ -465,6 +473,118 @@ public class VillagesPlugin extends JavaPlugin {
         }
         if (villagesApi != null) {
             villagesApi.refresh();
+        }
+    }
+
+    /**
+     * Runs {@code action} once the sibling catalog used for direction names is
+     * ready. Chunk-load sign placement uses this so the first write already
+     * sees every village in the region.
+     *
+     * @param action work that reads resolved village names
+     */
+    public void whenVillageNameIndexReady(Runnable action) {
+        if (action == null) {
+            return;
+        }
+        if (villageNameResolver != null && villageNameResolver.isIndexReady()) {
+            action.run();
+            return;
+        }
+        synchronized (villageNameIndexWaiters) {
+            if (villageNameResolver != null && villageNameResolver.isIndexReady()) {
+                action.run();
+                return;
+            }
+            villageNameIndexWaiters.add(action);
+        }
+    }
+
+    /**
+     * Called after the naming catalog changes. Rewrites stored displays whose
+     * derived names changed, and releases waiters from the first load.
+     */
+    public void onVillageNameIndexUpdated() {
+        Runnable work = () -> {
+            flushVillageNameIndexWaiters();
+            refreshChangedVillageNameDisplays();
+        };
+        if (getServer().isPrimaryThread()) {
+            work.run();
+        } else {
+            getServer().getScheduler().runTask(this, work);
+        }
+    }
+
+    /**
+     * Runs queued catalog waiters on the main thread.
+     */
+    private void flushVillageNameIndexWaiters() {
+        List<Runnable> waiters;
+        synchronized (villageNameIndexWaiters) {
+            if (villageNameIndexWaiters.isEmpty()) {
+                return;
+            }
+            waiters = new ArrayList<>(villageNameIndexWaiters);
+            villageNameIndexWaiters.clear();
+        }
+        for (Runnable waiter : waiters) {
+            try {
+                waiter.run();
+            } catch (RuntimeException error) {
+                if (pluginLogger != null) {
+                    pluginLogger.warning(LogCategory.GENERAL,
+                            "Village name catalog waiter failed: " + error.getMessage());
+                }
+            }
+        }
+    }
+
+    /**
+     * Updates bell signs, welcome signs, and BlueMap labels when a derived
+     * name changes because a village was added, removed, or renamed.
+     */
+    private void refreshChangedVillageNameDisplays() {
+        if (villageNameResolver == null) {
+            return;
+        }
+        for (Village village : villageNameResolver.indexedVillages()) {
+            if (village == null || village.getId() == null) {
+                continue;
+            }
+            String displayName = resolveVillageDisplayName(village);
+            String previous = publishedVillageNames.put(village.getId(), displayName);
+            if (displayName.equals(previous)) {
+                continue;
+            }
+            refreshVillageNameDisplays(village, displayName);
+        }
+        publishedVillageNames.keySet().removeIf(id -> villageNameResolver.indexedVillages().stream()
+                .noneMatch(village -> village != null && id.equals(village.getId())));
+    }
+
+    /**
+     * Writes one village's current display name onto loaded signs and markers.
+     *
+     * @param village village whose public name changed
+     * @param displayName resolved name to show
+     */
+    public void refreshVillageNameDisplays(Village village, String displayName) {
+        if (village == null) {
+            return;
+        }
+        if (welcomeSignPlacer != null) {
+            welcomeSignPlacer.updateSignsAtEntrances(village);
+        }
+        if (signManager != null && villageManager != null && village.getWorld() != null) {
+            org.bukkit.Location bellLoc = village.getBellLocation();
+            if (bellLoc != null && bellLoc.getWorld() != null
+                    && villageManager.isBellResident(bellLoc.getBlock())) {
+                signManager.placeSignsAroundBell(bellLoc.getBlock(), village.getId(), displayName);
+            }
+        }
+        if (blueMapIntegration != null && blueMapIntegration.isEnabled()) {
+            blueMapIntegration.getMarkerManager().updateVillageMarkers(village);
         }
     }
     

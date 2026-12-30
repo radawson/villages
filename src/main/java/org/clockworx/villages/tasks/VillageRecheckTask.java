@@ -189,8 +189,12 @@ public class VillageRecheckTask extends BukkitRunnable {
                         logger.warning(LogCategory.GENERAL, "Recheck could not register bell at "
                             + bell.where + ": " + error.getMessage(), error);
                     } else if (village != null && villageManager.isBellResident(bell.block)) {
-                        String displayName = plugin.resolveVillageName(village);
-                        signManager.placeSignsAroundBell(bell.block, village.getId(), displayName);
+                        plugin.whenVillageNameIndexReady(() -> {
+                            if (villageManager.isBellResident(bell.block)) {
+                                String displayName = plugin.resolveVillageName(village);
+                                signManager.placeSignsAroundBell(bell.block, village.getId(), displayName);
+                            }
+                        });
                         totals.bellsMerged++;
                     }
                 } catch (RuntimeException ex) {
@@ -208,8 +212,12 @@ public class VillageRecheckTask extends BukkitRunnable {
                         + bell.existingUuid + ": " + error.getMessage(), error);
                 } else if (opt != null && opt.isPresent() && villageManager.isBellResident(bell.block)) {
                     Village village = opt.get();
-                    String displayName = plugin.resolveVillageName(village);
-                    signManager.placeSignsAroundBell(bell.block, village.getId(), displayName);
+                    plugin.whenVillageNameIndexReady(() -> {
+                        if (villageManager.isBellResident(bell.block)) {
+                            String displayName = plugin.resolveVillageName(village);
+                            signManager.placeSignsAroundBell(bell.block, village.getId(), displayName);
+                        }
+                    });
                 }
             } catch (RuntimeException ex) {
                 logger.warning(LogCategory.GENERAL, "Recheck failed while loading a bell village: "

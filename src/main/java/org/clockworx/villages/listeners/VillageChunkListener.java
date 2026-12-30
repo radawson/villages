@@ -120,8 +120,12 @@ public class VillageChunkListener implements Listener {
                 if (village == null || !villageManager.isBellResident(bellBlock)) {
                     return;
                 }
-                String displayName = plugin.resolveVillageName(village);
-                signManager.placeSignsAroundBell(bellBlock, village.getId(), displayName);
+                plugin.whenVillageNameIndexReady(() -> {
+                    if (villageManager.isBellResident(bellBlock)) {
+                        String displayName = plugin.resolveVillageName(village);
+                        signManager.placeSignsAroundBell(bellBlock, village.getId(), displayName);
+                    }
+                });
             })
             .exceptionally(ex -> {
                 if (logger != null) {

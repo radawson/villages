@@ -42,7 +42,7 @@ public final class RegionContainmentSelector {
      * @param volume region volume in blocks
      * @return {@code true} when the region may name a village
      */
-    public static boolean isNameableRegion(String regionId, int volume) {
+    public static boolean isNameableRegion(String regionId, long volume) {
         if (regionId == null || regionId.isBlank()) {
             return false;
         }

@@ -240,6 +240,10 @@ public class VillageManager {
             }
         }
 
+        if (plugin.getVillageNameResolver() != null) {
+            plugin.getVillageNameResolver().upsertVillage(village);
+        }
+
         if (plugin.getBlueMapIntegration() != null && plugin.getBlueMapIntegration().isEnabled()) {
             plugin.getBlueMapIntegration().getMarkerManager().createVillageMarkers(village);
         }
@@ -349,6 +353,10 @@ public class VillageManager {
         boolean deleted = storageManager.deleteVillage(villageId).join();
         
         if (deleted) {
+            if (plugin.getVillageNameResolver() != null) {
+                plugin.getVillageNameResolver().removeVillage(villageId);
+            }
+            plugin.invalidateVillageName(villageId);
             logger.info(LogCategory.GENERAL, "Deleted village " + villageId);
         } else {
             logger.debug(LogCategory.GENERAL, "Village " + villageId + " not found for deletion");

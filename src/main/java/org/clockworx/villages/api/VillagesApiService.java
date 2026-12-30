@@ -91,10 +91,19 @@ public class VillagesApiService implements VillagesAPI {
      */
     public void refresh() {
         if (!running.get() || plugin.getStorageManager() == null || !plugin.getStorageManager().isAvailable()) {
+            if (plugin.getVillageNameResolver() != null) {
+                plugin.getVillageNameResolver().markIndexReady();
+            }
             notifyFirstLoad();
             return;
         }
         final long generation = refreshGeneration.incrementAndGet();
+        final long indexGeneration = plugin.getVillageNameResolver() == null
+                ? 0L
+                : plugin.getVillageNameResolver().beginIndexLoad();
+        final long mutationSeq = plugin.getVillageNameResolver() == null
+                ? 0L
+                : plugin.getVillageNameResolver().mutationSeq();
         try {
             plugin.getStorageManager().loadAllVillages().thenAccept(villages -> {
                 if (!running.get() || generation != refreshGeneration.get()) {
@@ -113,7 +122,7 @@ public class VillagesApiService implements VillagesAPI {
                 cache.set(List.copyOf(snapshots));
                 cacheReady.set(true);
                 if (plugin.getVillageNameResolver() != null) {
-                    plugin.getVillageNameResolver().updateVillageIndex(snapshots);
+                    plugin.getVillageNameResolver().updateVillageIndex(snapshots, indexGeneration, mutationSeq);
                 }
                 if (plugin.getPluginLogger() != null) {
                     plugin.getPluginLogger().debug(LogCategory.GENERAL,
@@ -124,12 +133,18 @@ public class VillagesApiService implements VillagesAPI {
                 if (plugin.getPluginLogger() != null) {
                     plugin.getPluginLogger().warning("Failed to refresh VillagesAPI cache: " + error.getMessage());
                 }
+                if (plugin.getVillageNameResolver() != null) {
+                    plugin.getVillageNameResolver().markIndexReady();
+                }
                 notifyFirstLoad();
                 return null;
             });
         } catch (RuntimeException error) {
             if (plugin.getPluginLogger() != null) {
                 plugin.getPluginLogger().warning("Failed to start VillagesAPI cache refresh: " + error.getMessage());
+            }
+            if (plugin.getVillageNameResolver() != null) {
+                plugin.getVillageNameResolver().markIndexReady();
             }
             notifyFirstLoad();
         }
