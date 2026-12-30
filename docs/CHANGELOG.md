@@ -5,6 +5,11 @@ All notable changes to the Villages plugin will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **VillagesAPI** - Registers `org.clockworx.villages.api.VillagesAPI` with Bukkit's ServicesManager. `getVillageNameAt(world, x, y, z)` returns the name of the named village containing that block, using an in-memory cache refreshed about every 30 seconds. See [docs/API.md](API.md).
+
 ## [0.5.3] - Recheck no longer stalls the server thread
 
 ### Fixed

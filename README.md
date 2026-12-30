@@ -198,6 +198,7 @@ The compiled JAR will be in `build/libs/Villages-<version>.jar`
 - [Architecture Overview](docs/ARCHITECTURE.md)
 - [Region Integration](docs/REGIONS.md)
 - [Command Reference](docs/COMMANDS.md)
+- [Public API](docs/API.md)
 - [Changelog](docs/CHANGELOG.md)
 
 ## Contributing
