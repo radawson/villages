@@ -3,6 +3,7 @@ package org.clockworx.villages.api;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
@@ -90,10 +91,19 @@ public class VillagesApiService implements VillagesAPI {
      */
     public void refresh() {
         if (!running.get() || plugin.getStorageManager() == null || !plugin.getStorageManager().isAvailable()) {
+            if (plugin.getVillageNameResolver() != null) {
+                plugin.getVillageNameResolver().markIndexReady();
+            }
             notifyFirstLoad();
             return;
         }
         final long generation = refreshGeneration.incrementAndGet();
+        final long indexGeneration = plugin.getVillageNameResolver() == null
+                ? 0L
+                : plugin.getVillageNameResolver().beginIndexLoad();
+        final long mutationSeq = plugin.getVillageNameResolver() == null
+                ? 0L
+                : plugin.getVillageNameResolver().mutationSeq();
         try {
             plugin.getStorageManager().loadAllVillages().thenAccept(villages -> {
                 if (!running.get() || generation != refreshGeneration.get()) {
@@ -111,6 +121,9 @@ public class VillagesApiService implements VillagesAPI {
                         .comparing((Village village) -> village.getId() == null ? "" : village.getId().toString()));
                 cache.set(List.copyOf(snapshots));
                 cacheReady.set(true);
+                if (plugin.getVillageNameResolver() != null) {
+                    plugin.getVillageNameResolver().updateVillageIndex(snapshots, indexGeneration, mutationSeq);
+                }
                 if (plugin.getPluginLogger() != null) {
                     plugin.getPluginLogger().debug(LogCategory.GENERAL,
                             "VillagesAPI cache refreshed with " + snapshots.size() + " villages");
@@ -120,12 +133,18 @@ public class VillagesApiService implements VillagesAPI {
                 if (plugin.getPluginLogger() != null) {
                     plugin.getPluginLogger().warning("Failed to refresh VillagesAPI cache: " + error.getMessage());
                 }
+                if (plugin.getVillageNameResolver() != null) {
+                    plugin.getVillageNameResolver().markIndexReady();
+                }
                 notifyFirstLoad();
                 return null;
             });
         } catch (RuntimeException error) {
             if (plugin.getPluginLogger() != null) {
                 plugin.getPluginLogger().warning("Failed to start VillagesAPI cache refresh: " + error.getMessage());
+            }
+            if (plugin.getVillageNameResolver() != null) {
+                plugin.getVillageNameResolver().markIndexReady();
             }
             notifyFirstLoad();
         }
@@ -166,7 +185,7 @@ public class VillagesApiService implements VillagesAPI {
         if (village == null || village.getId() == null) {
             return null;
         }
-        String name = village.needsGeneratedName() ? null : village.getName();
+        String name = plugin.resolveVillageName(village);
         return new VillagePresence(village.getId(), name);
     }
 
@@ -187,11 +206,56 @@ public class VillagesApiService implements VillagesAPI {
         if (village == null) {
             return null;
         }
-        if (!village.needsGeneratedName()) {
-            return village.getName();
+        String resolved = plugin.resolveVillageName(village);
+        if (resolved != null && !resolved.isBlank()) {
+            return resolved;
         }
         if (includeUnnamed && village.getId() != null) {
             return village.getId().toString();
+        }
+        return null;
+    }
+
+    /**
+     * Finds a cached village by bell coordinates. Used by bell hover so the
+     * look-at path never waits on storage.
+     *
+     * @param worldName world name
+     * @param x bell X
+     * @param y bell Y
+     * @param z bell Z
+     * @return matching village snapshot, or {@code null}
+     */
+    public Village findVillageByBell(String worldName, int x, int y, int z) {
+        if (worldName == null) {
+            return null;
+        }
+        for (Village village : cache.get()) {
+            if (village != null
+                    && worldName.equals(village.getWorldName())
+                    && village.getBellX() == x
+                    && village.getBellY() == y
+                    && village.getBellZ() == z) {
+                return village;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Finds a cached village by UUID.
+     *
+     * @param id village UUID
+     * @return matching village snapshot, or {@code null}
+     */
+    public Village findVillageById(UUID id) {
+        if (id == null) {
+            return null;
+        }
+        for (Village village : cache.get()) {
+            if (village != null && id.equals(village.getId())) {
+                return village;
+            }
         }
         return null;
     }
@@ -223,7 +287,7 @@ public class VillagesApiService implements VillagesAPI {
             if (boundary == null || !boundary.contains(x, y, z)) {
                 continue;
             }
-            if (!village.needsGeneratedName()) {
+            if (plugin.resolveVillageName(village) != null) {
                 if (bestNamed == null || isBetterMatch(village, bestNamed)) {
                     bestNamed = village;
                 }

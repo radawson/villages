@@ -37,8 +37,14 @@ public class Village {
     /** Name of the world containing this village */
     private final String worldName;
     
-    /** Optional player-assigned name for the village */
+    /** Optional player-assigned or generated name for the village */
     private String name;
+
+    /**
+     * True when {@link #name} was set with {@code /village name}. Generated
+     * fallback names stay non-explicit so WorldGuard can derive a district name.
+     */
+    private boolean nameExplicit;
     
     /** X coordinate of the village bell */
     private final int bellX;
@@ -145,6 +151,7 @@ public class Village {
         this.id = Objects.requireNonNull(id, "Village ID cannot be null");
         this.worldName = Objects.requireNonNull(worldName, "World name cannot be null");
         this.name = name;
+        this.nameExplicit = false;
         this.bellX = bellX;
         this.bellY = bellY;
         this.bellZ = bellZ;
@@ -169,6 +176,7 @@ public class Village {
         this.id = other.id;
         this.worldName = other.worldName;
         this.name = other.name;
+        this.nameExplicit = other.nameExplicit;
         this.bellX = other.bellX;
         this.bellY = other.bellY;
         this.bellZ = other.bellZ;
@@ -263,6 +271,38 @@ public class Village {
     }
 
     /**
+     * True when a player set this village's name with {@code /village name}.
+     * Explicit names win over WorldGuard-derived names and generated names.
+     *
+     * @return true when the stored name is player-assigned
+     */
+    public boolean hasExplicitName() {
+        synchronized (stateLock) {
+            return nameExplicit && name != null && !name.isEmpty() && !id.toString().equals(name);
+        }
+    }
+
+    /**
+     * @return true when the stored name is marked as player-assigned
+     */
+    public boolean isNameExplicit() {
+        synchronized (stateLock) {
+            return nameExplicit;
+        }
+    }
+
+    /**
+     * Restores the explicit-name flag from storage. Does not change the name.
+     *
+     * @param explicit true when the stored name was set by a player
+     */
+    public void setNameExplicit(boolean explicit) {
+        synchronized (stateLock) {
+            this.nameExplicit = explicit;
+        }
+    }
+
+    /**
      * True when auto-naming may replace the stored name.
      * A missing name, or a name that is still the village UUID, has not been chosen by a player.
      *
@@ -291,6 +331,7 @@ public class Village {
                 return false;
             }
             this.name = trimmed;
+            this.nameExplicit = false;
             touch();
             return true;
         }
@@ -351,6 +392,20 @@ public class Village {
                 return;
             }
             this.name = previousName;
+            this.nameExplicit = false;
+            touch();
+        }
+    }
+
+    /**
+     * Stores a generated fallback name without marking it explicit.
+     *
+     * @param generatedName the name computed from the terrain
+     */
+    public void setGeneratedName(String generatedName) {
+        synchronized (stateLock) {
+            this.name = (generatedName != null && !generatedName.trim().isEmpty()) ? generatedName.trim() : null;
+            this.nameExplicit = false;
             touch();
         }
     }
@@ -535,6 +590,7 @@ public class Village {
     public void setName(String name) {
         synchronized (stateLock) {
             this.name = (name != null && !name.trim().isEmpty()) ? name.trim() : null;
+            this.nameExplicit = this.name != null;
             touch();
         }
     }

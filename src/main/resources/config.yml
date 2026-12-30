@@ -59,6 +59,35 @@ regions:
     farewell: "&7Leaving %village_name%..."
 
 # =============================================================================
+# Village Naming
+# =============================================================================
+# WorldGuard district names can replace generated village names on signs,
+# bell hover text, BlueMap, and VillagesAPI. WorldGuard is optional.
+
+naming:
+  worldguard:
+    # Enable WorldGuard-derived village names. Default true; ignored when
+    # WorldGuard is not installed.
+    enabled: true
+
+    # How to render a region id when no override is set:
+    #   title-case  westeros_docks -> Westeros Docks
+    #   raw         keep the region id
+    #   lower       westeros_docks -> westeros docks
+    display-style: title-case
+
+    # Seconds to cache a resolved name. Region edits show up after this TTL.
+    cache-ttl-seconds: 30
+
+    # Show the resolved name on the action bar when looking at a village bell.
+    bell-hover: true
+
+    # Optional explicit display names keyed by WorldGuard region id.
+    # display-names:
+    #   westeros_docks: "Westeros Docks"
+    display-names: {}
+
+# =============================================================================
 # Village Detection
 # =============================================================================
 # Settings for how villages are detected and their boundaries calculated.

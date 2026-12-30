@@ -234,10 +234,14 @@ public class VillageManager {
         if (nameGenerator != null && !village.hasName()) {
             String generatedName = nameGenerator.generateName(village);
             if (generatedName != null) {
-                village.setName(generatedName);
+                village.setGeneratedName(generatedName);
                 saveVillageAsync(village);
                 logger.info(LogCategory.GENERAL, "Auto-named village " + newUuid + " to: " + generatedName);
             }
+        }
+
+        if (plugin.getVillageNameResolver() != null) {
+            plugin.getVillageNameResolver().upsertVillage(village);
         }
 
         if (plugin.getBlueMapIntegration() != null && plugin.getBlueMapIntegration().isEnabled()) {
@@ -349,6 +353,10 @@ public class VillageManager {
         boolean deleted = storageManager.deleteVillage(villageId).join();
         
         if (deleted) {
+            if (plugin.getVillageNameResolver() != null) {
+                plugin.getVillageNameResolver().removeVillage(villageId);
+            }
+            plugin.invalidateVillageName(villageId);
             logger.info(LogCategory.GENERAL, "Deleted village " + villageId);
         } else {
             logger.debug(LogCategory.GENERAL, "Village " + villageId + " not found for deletion");

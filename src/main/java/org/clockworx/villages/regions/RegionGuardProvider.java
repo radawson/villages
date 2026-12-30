@@ -316,7 +316,7 @@ public class RegionGuardProvider implements RegionProvider {
             for (Map.Entry<String, String> entry : defaultFlags.entrySet()) {
                 String value = entry.getValue();
                 if (value != null) {
-                    value = value.replace("%village_name%", village.getDisplayName());
+                    value = value.replace("%village_name%", plugin.resolveVillageDisplayName(village));
                 }
                 setFlag(village, entry.getKey(), value).join();
             }

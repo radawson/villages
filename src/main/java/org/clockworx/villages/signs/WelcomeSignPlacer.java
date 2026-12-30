@@ -115,7 +115,7 @@ public class WelcomeSignPlacer {
         
         if (placed > 0) {
             logDebug("Placed " + placed + " welcome signs for village: " + 
-                village.getDisplayName());
+                plugin.resolveVillageDisplayName(village));
         }
         
         logger.info(LogCategory.GENERAL, "Placed " + placed + " welcome signs for village " + village.getId());
@@ -269,7 +269,7 @@ public class WelcomeSignPlacer {
             String line = signLines[i];
             
             // Replace placeholders
-            line = line.replace("%village_name%", village.getDisplayName());
+            line = line.replace("%village_name%", plugin.resolveVillageDisplayName(village));
             
             front.line(i, Component.text(line));
         }

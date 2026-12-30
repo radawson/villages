@@ -232,6 +232,7 @@ Located in `org.clockworx.villages.naming`:
 - **Terrain Feature Modifiers** - Coastal, river, and beach modifiers use prefixes/suffixes around the base name
 - **Automatic Naming Triggers** - Villages are named on creation and during periodic recheck (including UUID-named villages)
 - **Never Overrides Player Names** - Automatic naming skips user-provided names unless regeneration is requested
+- **WorldGuard-derived names** - Villages with no explicit `/village name` can display a name derived from the smallest containing WorldGuard region. See [WORLDGUARD_NAMING.md](WORLDGUARD_NAMING.md)
 
 **Naming Patterns:**
 - **Base**: `[biome adjective] + [biome noun]` (e.g., "Green Meadow", "Pine Rest")

@@ -11,18 +11,28 @@ import org.clockworx.villages.commands.VillageCommands;
 import org.clockworx.villages.config.ConfigManager;
 import org.clockworx.villages.detection.EntranceDetector;
 import org.clockworx.villages.detection.EntranceMarker;
+import org.clockworx.villages.listeners.BellHoverListener;
 import org.clockworx.villages.listeners.VillageChunkListener;
 import org.clockworx.villages.managers.SignManager;
 import org.clockworx.villages.managers.VillageManager;
 import org.clockworx.villages.integration.BlueMapIntegration;
+import org.clockworx.villages.model.Village;
 import org.clockworx.villages.naming.TerrainFeatureDetector;
 import org.clockworx.villages.naming.VillageNameGenerator;
+import org.clockworx.villages.naming.VillageNameResolver;
 import org.clockworx.villages.regions.RegionManager;
 import org.clockworx.villages.signs.WelcomeSignPlacer;
 import org.clockworx.villages.storage.StorageManager;
 import org.clockworx.villages.tasks.VillageRecheckTask;
 import org.clockworx.villages.util.LogCategory;
 import org.clockworx.villages.util.PluginLogger;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
  * Main plugin class for the Villages plugin.
@@ -78,9 +88,15 @@ public class VillagesPlugin extends JavaPlugin {
     // Naming components
     private TerrainFeatureDetector terrainFeatureDetector;
     private VillageNameGenerator nameGenerator;
+    private VillageNameResolver villageNameResolver;
+    /** Last resolved display name written to signs, welcome signs, and BlueMap. */
+    private final Map<UUID, String> publishedVillageNames = new ConcurrentHashMap<>();
+    /** Sign placement and similar work waiting for the first village catalog load. */
+    private final List<Runnable> villageNameIndexWaiters = new CopyOnWriteArrayList<>();
     
     // Listeners
     private VillageChunkListener chunkListener;
+    private BellHoverListener bellHoverListener;
     
     // Tasks
     private VillageRecheckTask recheckTask;
@@ -156,6 +172,8 @@ public class VillagesPlugin extends JavaPlugin {
         this.terrainFeatureDetector = new TerrainFeatureDetector(pluginLogger);
         this.nameGenerator = new VillageNameGenerator(this, terrainFeatureDetector);
         pluginLogger.debug(LogCategory.GENERAL, "Village name generator ready");
+        this.villageNameResolver = new VillageNameResolver(this);
+        this.villageNameResolver.reload();
         
         // ===== Phase 4: Core Managers =====
         // Initialize VillageManager with storage and boundary calculator
@@ -193,6 +211,9 @@ public class VillagesPlugin extends JavaPlugin {
         // ===== Phase 5: Event Listeners =====
         this.chunkListener = new VillageChunkListener(villageManager, signManager, this);
         getServer().getPluginManager().registerEvents(chunkListener, this);
+        this.bellHoverListener = new BellHoverListener(this, villageManager);
+        getServer().getPluginManager().registerEvents(bellHoverListener, this);
+        bellHoverListener.start();
         
         // Register plugin enable listener for BlueMap (in case it loads after us)
         VillagesPlugin pluginInstance = this;
@@ -261,11 +282,18 @@ public class VillagesPlugin extends JavaPlugin {
             pluginLogger.info("Disabling Villages plugin...");
         }
         
+        if (bellHoverListener != null) {
+            bellHoverListener.stop();
+            bellHoverListener = null;
+        }
+
         if (villagesApi != null) {
             getServer().getServicesManager().unregister(VillagesAPI.class, villagesApi);
             villagesApi.stop();
             villagesApi = null;
         }
+        villageNameIndexWaiters.clear();
+        publishedVillageNames.clear();
 
         // Shutdown storage manager
         if (storageManager != null) {
@@ -340,6 +368,9 @@ public class VillagesPlugin extends JavaPlugin {
         if (nameGenerator != null) {
             nameGenerator.reload();
         }
+        if (villageNameResolver != null) {
+            villageNameResolver.reload();
+        }
         if (blueMapIntegration != null) {
             blueMapIntegration.reload();
         }
@@ -394,6 +425,167 @@ public class VillagesPlugin extends JavaPlugin {
      */
     public VillageNameGenerator getNameGenerator() {
         return nameGenerator;
+    }
+
+    /**
+     * Gets the resolver that overlays WorldGuard district names on generated names.
+     *
+     * @return the village name resolver, or {@code null} before enable
+     */
+    public VillageNameResolver getVillageNameResolver() {
+        return villageNameResolver;
+    }
+
+    /**
+     * Resolved name for signs, API, and hover text. Explicit player names win.
+     *
+     * @param village village to name
+     * @return resolved name, or {@code null} when unnamed
+     */
+    public String resolveVillageName(Village village) {
+        if (villageNameResolver == null) {
+            return village == null || village.needsGeneratedName() ? null : village.getName();
+        }
+        return villageNameResolver.resolveName(village);
+    }
+
+    /**
+     * Display name that falls back to the shortened UUID.
+     *
+     * @param village village to name
+     * @return display-friendly name
+     */
+    public String resolveVillageDisplayName(Village village) {
+        if (villageNameResolver == null) {
+            return village == null ? "" : village.getDisplayName();
+        }
+        return villageNameResolver.resolveDisplayName(village);
+    }
+
+    /**
+     * Drops a cached derived name after a rename, delete, or boundary change.
+     *
+     * @param villageId village UUID
+     */
+    public void invalidateVillageName(java.util.UUID villageId) {
+        if (villageNameResolver != null) {
+            villageNameResolver.invalidate(villageId);
+        }
+        if (villagesApi != null) {
+            villagesApi.refresh();
+        }
+    }
+
+    /**
+     * Runs {@code action} once the sibling catalog used for direction names is
+     * ready. Chunk-load sign placement uses this so the first write already
+     * sees every village in the region.
+     *
+     * @param action work that reads resolved village names
+     */
+    public void whenVillageNameIndexReady(Runnable action) {
+        if (action == null) {
+            return;
+        }
+        if (villageNameResolver != null && villageNameResolver.isIndexReady()) {
+            action.run();
+            return;
+        }
+        synchronized (villageNameIndexWaiters) {
+            if (villageNameResolver != null && villageNameResolver.isIndexReady()) {
+                action.run();
+                return;
+            }
+            villageNameIndexWaiters.add(action);
+        }
+    }
+
+    /**
+     * Called after the naming catalog changes. Rewrites stored displays whose
+     * derived names changed, and releases waiters from the first load.
+     */
+    public void onVillageNameIndexUpdated() {
+        Runnable work = () -> {
+            flushVillageNameIndexWaiters();
+            refreshChangedVillageNameDisplays();
+        };
+        if (getServer().isPrimaryThread()) {
+            work.run();
+        } else {
+            getServer().getScheduler().runTask(this, work);
+        }
+    }
+
+    /**
+     * Runs queued catalog waiters on the main thread.
+     */
+    private void flushVillageNameIndexWaiters() {
+        List<Runnable> waiters;
+        synchronized (villageNameIndexWaiters) {
+            if (villageNameIndexWaiters.isEmpty()) {
+                return;
+            }
+            waiters = new ArrayList<>(villageNameIndexWaiters);
+            villageNameIndexWaiters.clear();
+        }
+        for (Runnable waiter : waiters) {
+            try {
+                waiter.run();
+            } catch (RuntimeException error) {
+                if (pluginLogger != null) {
+                    pluginLogger.warning(LogCategory.GENERAL,
+                            "Village name catalog waiter failed: " + error.getMessage());
+                }
+            }
+        }
+    }
+
+    /**
+     * Updates bell signs, welcome signs, and BlueMap labels when a derived
+     * name changes because a village was added, removed, or renamed.
+     */
+    private void refreshChangedVillageNameDisplays() {
+        if (villageNameResolver == null) {
+            return;
+        }
+        for (Village village : villageNameResolver.indexedVillages()) {
+            if (village == null || village.getId() == null) {
+                continue;
+            }
+            String displayName = resolveVillageDisplayName(village);
+            String previous = publishedVillageNames.put(village.getId(), displayName);
+            if (displayName.equals(previous)) {
+                continue;
+            }
+            refreshVillageNameDisplays(village, displayName);
+        }
+        publishedVillageNames.keySet().removeIf(id -> villageNameResolver.indexedVillages().stream()
+                .noneMatch(village -> village != null && id.equals(village.getId())));
+    }
+
+    /**
+     * Writes one village's current display name onto loaded signs and markers.
+     *
+     * @param village village whose public name changed
+     * @param displayName resolved name to show
+     */
+    public void refreshVillageNameDisplays(Village village, String displayName) {
+        if (village == null) {
+            return;
+        }
+        if (welcomeSignPlacer != null) {
+            welcomeSignPlacer.updateSignsAtEntrances(village);
+        }
+        if (signManager != null && villageManager != null && village.getWorld() != null) {
+            org.bukkit.Location bellLoc = village.getBellLocation();
+            if (bellLoc != null && bellLoc.getWorld() != null
+                    && villageManager.isBellResident(bellLoc.getBlock())) {
+                signManager.placeSignsAroundBell(bellLoc.getBlock(), village.getId(), displayName);
+            }
+        }
+        if (blueMapIntegration != null && blueMapIntegration.isEnabled()) {
+            blueMapIntegration.getMarkerManager().updateVillageMarkers(village);
+        }
     }
     
     /**

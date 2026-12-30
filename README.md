@@ -199,6 +199,7 @@ The compiled JAR will be in `build/libs/Villages-<version>.jar`
 - [Region Integration](docs/REGIONS.md)
 - [Command Reference](docs/COMMANDS.md)
 - [Public API](docs/API.md)
+- [WorldGuard village names](docs/WORLDGUARD_NAMING.md)
 - [Changelog](docs/CHANGELOG.md)
 
 ## Contributing

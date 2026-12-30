@@ -178,7 +178,7 @@ dependencies:
 
 The following placeholders are available in flag values:
 
-- `%village_name%` - Village display name (name if set, otherwise shortened UUID)
+- `%village_name%` - Resolved village display name (explicit name, otherwise WorldGuard-derived name, otherwise generated name or shortened UUID)
   - Reflects regenerated names when `/village name` is used with a blank name
 
 Example:

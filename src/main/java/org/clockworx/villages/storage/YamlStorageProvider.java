@@ -200,6 +200,7 @@ public class YamlStorageProvider implements StorageProvider {
                 if (village.getName() != null) {
                     section.set("name", village.getName());
                 }
+                section.set("name-explicit", village.isNameExplicit());
                 
                 // Bell location
                 ConfigurationSection bellSection = section.createSection("bell");
@@ -682,6 +683,7 @@ public class YamlStorageProvider implements StorageProvider {
             // Create village
             Village village = new Village(id, worldName, name, bellX, bellY, bellZ,
                 boundary, regionId, mayorId, createdAt, updatedAt);
+            village.setNameExplicit(section.getBoolean("name-explicit", false));
             
             // Council members
             List<?> councilList = section.getList("council");

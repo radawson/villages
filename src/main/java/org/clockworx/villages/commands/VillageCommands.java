@@ -356,22 +356,28 @@ public class VillageCommands {
                 resolvedName = generatedName.trim();
             }
 
-            village.setName(resolvedName);
-            final String finalName = resolvedName;
+            if (regenerateName) {
+                village.setGeneratedName(resolvedName);
+            } else {
+                village.setName(resolvedName);
+            }
+            if (plugin.getVillageNameResolver() != null) {
+                plugin.getVillageNameResolver().upsertVillage(village);
+            }
+            final String storedName = resolvedName;
 
             storageManager.saveVillage(village).thenRun(() -> {
-                // Update entrance welcome signs
-                signPlacer.updateSignsAtEntrances(village);
+                // Refresh the API cache only after the rename is durable, otherwise
+                // a load started before the write can restore the previous name.
+                plugin.invalidateVillageName(village.getId());
+                final String displayName = plugin.resolveVillageDisplayName(village);
 
-                // Update bell signs with the new name
-                Location bellLoc = village.getBellLocation();
-                if (bellLoc != null && bellLoc.getWorld() != null) {
-                    signManager.placeSignsAroundBell(bellLoc.getBlock(), village.getId(), finalName);
-                }
-
-                logger.info(LogCategory.COMMAND, "Village " + village.getId() + " named to '" + finalName + "' by " + player.getName());
-                player.sendMessage(Component.text("Village named: ", NamedTextColor.GREEN)
-                    .append(Component.text(finalName, NamedTextColor.YELLOW)));
+                plugin.getServer().getScheduler().runTask(plugin, () -> {
+                    plugin.refreshVillageNameDisplays(village, displayName);
+                    logger.info(LogCategory.COMMAND, "Village " + village.getId() + " named to '" + storedName + "' by " + player.getName());
+                    player.sendMessage(Component.text("Village named: ", NamedTextColor.GREEN)
+                        .append(Component.text(displayName, NamedTextColor.YELLOW)));
+                });
             });
         }, () -> {
             logger.warning(LogCategory.COMMAND, "Village name command failed: no village found near " + player.getName() + " at " + player.getLocation());
