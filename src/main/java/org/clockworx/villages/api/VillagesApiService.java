@@ -86,18 +86,36 @@ public class VillagesApiService implements VillagesAPI {
 
     @Override
     public String getVillageNameAt(String worldName, int x, int y, int z) {
+        return getVillageNameAt(worldName, x, y, z, false);
+    }
+
+    /**
+     * {@inheritDoc}
+     *
+     * <p>Named villages always win over unnamed ones when boundaries overlap,
+     * so a generated UUID does not hide a player-assigned name.
+     */
+    @Override
+    public String getVillageNameAt(String worldName, int x, int y, int z, boolean includeUnnamed) {
         if (worldName == null || worldName.isBlank()) {
             return null;
         }
+        String unnamedMatch = null;
         for (Village village : cache.get()) {
-            if (village == null || !worldName.equals(village.getWorldName()) || !village.hasName()) {
+            if (village == null || !worldName.equals(village.getWorldName())) {
                 continue;
             }
             VillageBoundary boundary = village.getBoundary();
-            if (boundary != null && boundary.contains(x, y, z)) {
+            if (boundary == null || !boundary.contains(x, y, z)) {
+                continue;
+            }
+            if (village.hasName()) {
                 return village.getName();
             }
+            if (includeUnnamed && unnamedMatch == null && village.getId() != null) {
+                unnamedMatch = village.getId().toString();
+            }
         }
-        return null;
+        return unnamedMatch;
     }
 }

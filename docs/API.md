@@ -1,6 +1,6 @@
 # Villages Public API
 
-Other plugins can ask Villages which named village contains a block. HyperConomy uses this API to switch a player's economy when they enter a village.
+Other plugins can ask Villages which village contains a block. HyperConomy uses this API to switch a player's economy when they enter a village.
 
 ## Service registration
 
@@ -26,6 +26,12 @@ Returns the village name when the block is inside a named village boundary. Retu
 - the block is outside every village
 - the matching village has no name yet
 - the world name is missing
+
+```java
+String getVillageNameAt(String worldName, int x, int y, int z, boolean includeUnnamed);
+```
+
+When `includeUnnamed` is `true`, an unnamed village returns its UUID. Named villages still return their name, and a named village wins if it overlaps an unnamed one. HyperConomy passes `economy.location.unnamed-villages` as this flag.
 
 Lookups read an in-memory cache that Villages refreshes about every 30 seconds. Callers may invoke this on the server thread.
 
