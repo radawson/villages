@@ -1,12 +1,16 @@
 name: CI
 
+# main is the release branch. Feature work and integration PRs land on dev,
+# so CI also runs for pushes to dev and for pull requests that target dev.
 on:
   push:
     branches:
       - main
+      - dev
   pull_request:
     branches:
       - main
+      - dev
 
 jobs:
   build:
