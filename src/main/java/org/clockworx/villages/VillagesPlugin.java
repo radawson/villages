@@ -11,12 +11,15 @@ import org.clockworx.villages.commands.VillageCommands;
 import org.clockworx.villages.config.ConfigManager;
 import org.clockworx.villages.detection.EntranceDetector;
 import org.clockworx.villages.detection.EntranceMarker;
+import org.clockworx.villages.listeners.BellHoverListener;
 import org.clockworx.villages.listeners.VillageChunkListener;
 import org.clockworx.villages.managers.SignManager;
 import org.clockworx.villages.managers.VillageManager;
 import org.clockworx.villages.integration.BlueMapIntegration;
+import org.clockworx.villages.model.Village;
 import org.clockworx.villages.naming.TerrainFeatureDetector;
 import org.clockworx.villages.naming.VillageNameGenerator;
+import org.clockworx.villages.naming.VillageNameResolver;
 import org.clockworx.villages.regions.RegionManager;
 import org.clockworx.villages.signs.WelcomeSignPlacer;
 import org.clockworx.villages.storage.StorageManager;
@@ -78,9 +81,11 @@ public class VillagesPlugin extends JavaPlugin {
     // Naming components
     private TerrainFeatureDetector terrainFeatureDetector;
     private VillageNameGenerator nameGenerator;
+    private VillageNameResolver villageNameResolver;
     
     // Listeners
     private VillageChunkListener chunkListener;
+    private BellHoverListener bellHoverListener;
     
     // Tasks
     private VillageRecheckTask recheckTask;
@@ -156,6 +161,13 @@ public class VillagesPlugin extends JavaPlugin {
         this.terrainFeatureDetector = new TerrainFeatureDetector(pluginLogger);
         this.nameGenerator = new VillageNameGenerator(this, terrainFeatureDetector);
         pluginLogger.debug(LogCategory.GENERAL, "Village name generator ready");
+        this.villageNameResolver = new VillageNameResolver(this);
+        this.villageNameResolver.reload();
+        storageManager.loadAllVillages().thenAccept(villages -> {
+            if (villageNameResolver != null) {
+                villageNameResolver.updateVillageIndex(villages);
+            }
+        });
         
         // ===== Phase 4: Core Managers =====
         // Initialize VillageManager with storage and boundary calculator
@@ -193,6 +205,9 @@ public class VillagesPlugin extends JavaPlugin {
         // ===== Phase 5: Event Listeners =====
         this.chunkListener = new VillageChunkListener(villageManager, signManager, this);
         getServer().getPluginManager().registerEvents(chunkListener, this);
+        this.bellHoverListener = new BellHoverListener(this, villageManager);
+        getServer().getPluginManager().registerEvents(bellHoverListener, this);
+        bellHoverListener.start();
         
         // Register plugin enable listener for BlueMap (in case it loads after us)
         VillagesPlugin pluginInstance = this;
@@ -261,6 +276,11 @@ public class VillagesPlugin extends JavaPlugin {
             pluginLogger.info("Disabling Villages plugin...");
         }
         
+        if (bellHoverListener != null) {
+            bellHoverListener.stop();
+            bellHoverListener = null;
+        }
+
         if (villagesApi != null) {
             getServer().getServicesManager().unregister(VillagesAPI.class, villagesApi);
             villagesApi.stop();
@@ -340,6 +360,9 @@ public class VillagesPlugin extends JavaPlugin {
         if (nameGenerator != null) {
             nameGenerator.reload();
         }
+        if (villageNameResolver != null) {
+            villageNameResolver.reload();
+        }
         if (blueMapIntegration != null) {
             blueMapIntegration.reload();
         }
@@ -394,6 +417,55 @@ public class VillagesPlugin extends JavaPlugin {
      */
     public VillageNameGenerator getNameGenerator() {
         return nameGenerator;
+    }
+
+    /**
+     * Gets the resolver that overlays WorldGuard district names on generated names.
+     *
+     * @return the village name resolver, or {@code null} before enable
+     */
+    public VillageNameResolver getVillageNameResolver() {
+        return villageNameResolver;
+    }
+
+    /**
+     * Resolved name for signs, API, and hover text. Explicit player names win.
+     *
+     * @param village village to name
+     * @return resolved name, or {@code null} when unnamed
+     */
+    public String resolveVillageName(Village village) {
+        if (villageNameResolver == null) {
+            return village == null || village.needsGeneratedName() ? null : village.getName();
+        }
+        return villageNameResolver.resolveName(village);
+    }
+
+    /**
+     * Display name that falls back to the shortened UUID.
+     *
+     * @param village village to name
+     * @return display-friendly name
+     */
+    public String resolveVillageDisplayName(Village village) {
+        if (villageNameResolver == null) {
+            return village == null ? "" : village.getDisplayName();
+        }
+        return villageNameResolver.resolveDisplayName(village);
+    }
+
+    /**
+     * Drops a cached derived name after a rename, delete, or boundary change.
+     *
+     * @param villageId village UUID
+     */
+    public void invalidateVillageName(java.util.UUID villageId) {
+        if (villageNameResolver != null) {
+            villageNameResolver.invalidate(villageId);
+        }
+        if (villagesApi != null) {
+            villagesApi.refresh();
+        }
     }
     
     /**

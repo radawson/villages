@@ -198,7 +198,7 @@ public class BlueMapMarkerManager {
             return;
         }
         
-        logger.debug(LogCategory.GENERAL, "Creating BlueMap markers for village: " + village.getDisplayName() + " (" + village.getId() + ")");
+        logger.debug(LogCategory.GENERAL, "Creating BlueMap markers for village: " + plugin.resolveVillageDisplayName(village) + " (" + village.getId() + ")");
         
         // Remove existing markers
         removeVillageMarkers(village.getId());
@@ -237,7 +237,7 @@ public class BlueMapMarkerManager {
                 
                 mapMarkers.put(mapId, new MarkerPair(poiMarker, shapeMarker));
                 
-                logger.debug(LogCategory.GENERAL, "Created markers for village " + village.getDisplayName() + " on map: " + mapId);
+                logger.debug(LogCategory.GENERAL, "Created markers for village " + plugin.resolveVillageDisplayName(village) + " on map: " + mapId);
                 
             } catch (Exception e) {
                 logger.warning(LogCategory.GENERAL, "Error creating markers for village on map: " + e.getMessage());
@@ -249,7 +249,7 @@ public class BlueMapMarkerManager {
         
         villageMarkers.put(village.getId(), mapMarkers);
         
-        logger.info(LogCategory.GENERAL, "Created BlueMap markers for village: " + village.getDisplayName() + 
+        logger.info(LogCategory.GENERAL, "Created BlueMap markers for village: " + plugin.resolveVillageDisplayName(village) + 
             " on " + mapMarkers.size() + " map(s)");
     }
     
@@ -276,7 +276,7 @@ public class BlueMapMarkerManager {
             }
             
             String markerId = "village_" + village.getId().toString().replace("-", "_");
-            String label = village.getDisplayName();
+            String label = plugin.resolveVillageDisplayName(village);
             String icon = plugin.getConfigManager().getBlueMapIcon();
             
             logger.debug(LogCategory.GENERAL, "Creating POI marker - ID: " + markerId + ", Label: " + label + 
@@ -335,7 +335,7 @@ public class BlueMapMarkerManager {
             }
             
             String markerId = "village_boundary_" + village.getId().toString().replace("-", "_");
-            String label = village.getDisplayName() + " Boundary";
+            String label = plugin.resolveVillageDisplayName(village) + " Boundary";
             float shapeY = BoundaryToPolygonConverter.getY(boundary);
             
             logger.debug(LogCategory.GENERAL, "Creating shape marker - ID: " + markerId + ", Label: " + label + 

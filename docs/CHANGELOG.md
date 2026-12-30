@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - **VillagesAPI** - Registers `org.clockworx.villages.api.VillagesAPI` with Bukkit's ServicesManager. `getVillageAt(world, x, y, z)` returns the village UUID and name. `getVillageNameAt(world, x, y, z)` returns the name of the named village containing that block, using an in-memory cache refreshed about every 30 seconds. See [docs/API.md](API.md).
+- **WorldGuard village names** - When WorldGuard is present, a village with no explicit `/village name` can take a derived name from the smallest nested containing region. A lone village becomes `{Region} Village`. Several villages in the same region get cardinal directions. See [docs/WORLDGUARD_NAMING.md](WORLDGUARD_NAMING.md).
 
 ## [0.5.3] - Recheck no longer stalls the server thread
 

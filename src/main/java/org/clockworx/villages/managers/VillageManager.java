@@ -234,7 +234,7 @@ public class VillageManager {
         if (nameGenerator != null && !village.hasName()) {
             String generatedName = nameGenerator.generateName(village);
             if (generatedName != null) {
-                village.setName(generatedName);
+                village.setGeneratedName(generatedName);
                 saveVillageAsync(village);
                 logger.info(LogCategory.GENERAL, "Auto-named village " + newUuid + " to: " + generatedName);
             }

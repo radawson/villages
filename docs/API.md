@@ -21,7 +21,7 @@ if (registration != null) {
 VillagePresence getVillageAt(String worldName, int x, int y, int z);
 ```
 
-Returns the village UUID and name for the block. `getName()` is `null` when the village is unnamed or still named with its UUID. HyperConomy uses the name when present, and the UUID when `economy.location.unnamed-villages` is true.
+Returns the village UUID and resolved name for the block. `getName()` is `null` when the village has no explicit name, no generated name, and no WorldGuard-derived name. HyperConomy uses the name when present, and the UUID when `economy.location.unnamed-villages` is true.
 
 ## `getVillageNameAt`
 
@@ -29,7 +29,7 @@ Returns the village UUID and name for the block. `getName()` is `null` when the 
 String getVillageNameAt(String worldName, int x, int y, int z);
 ```
 
-Returns the village name when the block is inside a named village boundary. Returns `null` when:
+Returns the resolved village name when the block is inside a named village boundary. The resolved name is an explicit `/village name` value when one is set; otherwise a WorldGuard-derived district name when naming is enabled; otherwise the stored generated name. Returns `null` when:
 
 - the block is outside every village
 - the matching village has no name yet

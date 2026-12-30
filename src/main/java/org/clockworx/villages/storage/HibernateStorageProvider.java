@@ -444,6 +444,7 @@ public class HibernateStorageProvider implements StorageProvider {
         entity.setId(village.getId().toString());
         entity.setWorld(village.getWorldName());
         entity.setName(village.getName());
+        entity.setNameExplicit(village.isNameExplicit());
         entity.setBellX(village.getBellX());
         entity.setBellY(village.getBellY());
         entity.setBellZ(village.getBellZ());
@@ -531,6 +532,7 @@ public class HibernateStorageProvider implements StorageProvider {
                 parseInstant(entity.getCreatedAt()),
                 parseInstant(entity.getUpdatedAt())
         );
+        village.setNameExplicit(Boolean.TRUE.equals(entity.getNameExplicit()));
 
         String councilJson = entity.getCouncilMembers();
         if (councilJson != null && !councilJson.isEmpty()) {

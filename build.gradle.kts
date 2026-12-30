@@ -67,6 +67,9 @@ dependencies {
   // and gracefully fail if it's not available
   
   paperweight.paperDevBundle("26.3.build.273-stable")
+
+  testImplementation("org.junit.jupiter:junit-jupiter:5.11.4")
+  testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }
 
 java {
@@ -176,6 +179,10 @@ tasks.shadowJar {
 
   // Don't relocate CommandAPI - it's already designed to be shaded
   // and relocation would break the imports
+}
+
+tasks.test {
+  useJUnitPlatform()
 }
 
 // Make shadowJar the default artifact for distribution (includes all dependencies)

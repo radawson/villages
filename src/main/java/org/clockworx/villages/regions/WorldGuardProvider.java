@@ -487,7 +487,7 @@ public class WorldGuardProvider implements RegionProvider {
             for (Map.Entry<String, String> entry : defaultFlags.entrySet()) {
                 String value = entry.getValue();
                 if (value != null) {
-                    value = value.replace("%village_name%", village.getDisplayName());
+                    value = value.replace("%village_name%", plugin.resolveVillageDisplayName(village));
                 }
                 processedFlags.put(entry.getKey(), value);
             }

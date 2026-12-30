@@ -356,22 +356,28 @@ public class VillageCommands {
                 resolvedName = generatedName.trim();
             }
 
-            village.setName(resolvedName);
-            final String finalName = resolvedName;
+            if (regenerateName) {
+                village.setGeneratedName(resolvedName);
+            } else {
+                village.setName(resolvedName);
+            }
+            plugin.invalidateVillageName(village.getId());
+            final String storedName = resolvedName;
+            final String displayName = plugin.resolveVillageDisplayName(village);
 
             storageManager.saveVillage(village).thenRun(() -> {
                 // Update entrance welcome signs
                 signPlacer.updateSignsAtEntrances(village);
 
-                // Update bell signs with the new name
+                // Update bell signs with the resolved display name
                 Location bellLoc = village.getBellLocation();
                 if (bellLoc != null && bellLoc.getWorld() != null) {
-                    signManager.placeSignsAroundBell(bellLoc.getBlock(), village.getId(), finalName);
+                    signManager.placeSignsAroundBell(bellLoc.getBlock(), village.getId(), displayName);
                 }
 
-                logger.info(LogCategory.COMMAND, "Village " + village.getId() + " named to '" + finalName + "' by " + player.getName());
+                logger.info(LogCategory.COMMAND, "Village " + village.getId() + " named to '" + storedName + "' by " + player.getName());
                 player.sendMessage(Component.text("Village named: ", NamedTextColor.GREEN)
-                    .append(Component.text(finalName, NamedTextColor.YELLOW)));
+                    .append(Component.text(displayName, NamedTextColor.YELLOW)));
             });
         }, () -> {
             logger.warning(LogCategory.COMMAND, "Village name command failed: no village found near " + player.getName() + " at " + player.getLocation());

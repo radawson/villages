@@ -42,6 +42,7 @@ public class VillageChunkListener implements Listener {
     
     private final VillageManager villageManager;
     private final SignManager signManager;
+    private final VillagesPlugin plugin;
     private final PluginLogger logger;
     
     /**
@@ -54,6 +55,7 @@ public class VillageChunkListener implements Listener {
     public VillageChunkListener(VillageManager villageManager, SignManager signManager, VillagesPlugin plugin) {
         this.villageManager = villageManager;
         this.signManager = signManager;
+        this.plugin = plugin;
         this.logger = plugin.getPluginLogger();
     }
     
@@ -118,7 +120,8 @@ public class VillageChunkListener implements Listener {
                 if (village == null || !villageManager.isBellResident(bellBlock)) {
                     return;
                 }
-                signManager.placeSignsAroundBell(bellBlock, village.getId(), village.getName());
+                String displayName = plugin.resolveVillageName(village);
+                signManager.placeSignsAroundBell(bellBlock, village.getId(), displayName);
             })
             .exceptionally(ex -> {
                 if (logger != null) {

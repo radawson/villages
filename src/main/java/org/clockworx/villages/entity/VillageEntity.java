@@ -29,6 +29,9 @@ public class VillageEntity {
     @Column(length = 64)
     private String name;
 
+    @Column(name = "name_explicit")
+    private Boolean nameExplicit;
+
     @Column(name = "bell_x", nullable = false)
     private int bellX;
 
@@ -114,6 +117,14 @@ public class VillageEntity {
 
     public void setName(String name) {
         this.name = name;
+    }
+
+    public Boolean getNameExplicit() {
+        return nameExplicit;
+    }
+
+    public void setNameExplicit(Boolean nameExplicit) {
+        this.nameExplicit = nameExplicit;
     }
 
     public int getBellX() {

@@ -220,6 +220,64 @@ public class ConfigManager {
         return flags;
     }
     
+    // ==================== Naming Configuration ====================
+
+    /**
+     * Whether WorldGuard-derived village names are enabled.
+     * Defaults to true; the resolver still no-ops when WorldGuard is absent.
+     *
+     * @return true when derived names should be resolved
+     */
+    public boolean isWorldGuardNamingEnabled() {
+        return config.getBoolean("naming.worldguard.enabled", true);
+    }
+
+    /**
+     * Display style for region ids: {@code title-case}, {@code raw}, or {@code lower}.
+     *
+     * @return configured style string
+     */
+    public String getWorldGuardNameDisplayStyle() {
+        return config.getString("naming.worldguard.display-style", "title-case");
+    }
+
+    /**
+     * Cache lifetime for resolved WorldGuard names, in seconds.
+     *
+     * @return TTL in seconds, at least 1
+     */
+    public int getWorldGuardNameCacheTtlSeconds() {
+        return Math.max(1, config.getInt("naming.worldguard.cache-ttl-seconds", 30));
+    }
+
+    /**
+     * Whether looking at a village bell should show the resolved name.
+     *
+     * @return true when bell hover names are enabled
+     */
+    public boolean isBellHoverNameEnabled() {
+        return config.getBoolean("naming.worldguard.bell-hover", true);
+    }
+
+    /**
+     * Optional region-id to display-name overrides.
+     *
+     * @return immutable map of overrides
+     */
+    public Map<String, String> getWorldGuardDisplayNames() {
+        Map<String, String> names = new HashMap<>();
+        ConfigurationSection section = config.getConfigurationSection("naming.worldguard.display-names");
+        if (section != null) {
+            for (String key : section.getKeys(false)) {
+                String value = section.getString(key);
+                if (key != null && value != null && !value.isBlank()) {
+                    names.put(key, value.trim());
+                }
+            }
+        }
+        return Map.copyOf(names);
+    }
+
     // ==================== Detection Configuration ====================
     
     /**
